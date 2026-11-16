@@ -1,0 +1,135 @@
+
+{
+  "provider": {
+    "name": "RTK Provider",
+    "poll_interval_ms": 1000
+  },
+  "tags": [
+    {
+      "name": "OPC_Server_Error_Code",
+      "node_id_in": "ns=2;s=Application.UserInterface.OPC_Server_Error_Code",
+      "node_id_out": "ns=2;s=Local HMI.Tags.Server_Error_Code",
+      "type": "INT",
+      "comment": "Код ошибки OPC UA сервера РТК сборки (0 - норма, >= 1 - ошибка)"
+    },
+    {
+      "name": "OPC_Server_Status",
+      "node_id_in": "ns=2;s=Application.UserInterface.OPC_Server_Status",
+      "node_id_out": "ns=2;s=Local HMI.Tags.Server_Status",
+      "type": "INT",
+      "comment": "Состояние OPC UA сервера РТК сборки (0 - остановлен, 1 - запущен)"
+    },
+    {
+      "name": "OPC_From_PLC",
+      "node_id_in": "ns=2;s=Application.UserInterface.OPC_From_PLC",
+      "node_id_out": "ns=2;s=OPC UA Client.Tags.Life_Bit.From_PLC",
+      "type": "INT",
+      "comment": "Лайф бит ПЛК РТК сборки для РТК плат. Переключается каждую секунду с 0 на 1"
+    },
+    {
+      "name": "OPC_From_Robot",
+      "node_id_in": "ns=2;s=Application.UserInterface.OPC_From_Robot",
+      "node_id_out": "ns=2;s=OPC UA Client.Tags.Life_Bit.From_Robot",
+      "type": "INT",
+      "comment": "Лайф бит для ПЛК РТК плат от РТК сборки. Переключается каждую секунду с 0 на 1"
+    },
+    {
+      "name": "OPC_Request",
+      "node_id_in": "ns=2;s=Application.UserInterface.OPC_Request",
+      "node_id_out": "ns=2;s=OPC UA Client.Tags.Receiving_Boards.Request",
+      "type": "INT",
+      "comment": "Запрос плат от РТК сборки (100 - запрос плат, 0 - сброс после ответа)"
+    },
+    {
+      "name": "OPC_Response",
+      "node_id_in": "ns=2;s=Application.UserInterface.OPC_Response",
+      "node_id_out": "ns=2;s=OPC UA Client.Tags.Receiving_Boards.Response",
+      "type": "INT",
+      "comment": "Ответ на запрос плат (0 - ожидание, 100 - запрос выполнен)"
+    },
+    {
+      "name": "OPC_Place1",
+      "node_id_in": "ns=2;s=Application.UserInterface.OPC_Place1",
+      "node_id_out": "ns=2;s=OPC UA Client.Tags.Carriage_1.Place_1",
+      "type": "INT",
+      "comment": "Каретка №1, ложемент №1 (0 - нет платы, 1 - есть плата)"
+    },
+    {
+      "name": "OPC_Place2",
+      "node_id_in": "ns=2;s=Application.UserInterface.OPC_Place2",
+      "node_id_out": "ns=2;s=OPC UA Client.Tags.Carriage_1.Place_2",
+      "type": "INT",
+      "comment": "Каретка №1, ложемент №2 (0 - нет платы, 1 - есть плата)"
+    },
+    {
+      "name": "OPC_Place3",
+      "node_id_in": "ns=2;s=Application.UserInterface.OPC_Place3",
+      "node_id_out": "ns=2;s=OPC UA Client.Tags.Carriage_1.Place_3",
+      "type": "INT",
+      "comment": "Каретка №1, ложемент №3 (0 - нет платы, 1 - есть плата)"
+    },
+    {
+      "name": "OPC_Place4",
+      "node_id_in": "ns=2;s=Application.UserInterface.OPC_Place4",
+      "node_id_out": "ns=2;s=OPC UA Client.Tags.Carriage_1.Place_4",
+      "type": "INT",
+      "comment": "Каретка №1, ложемент №4 (0 - нет платы, 1 - есть плата)"
+    },
+    {
+      "name": "OPC_Carriage1_Position",
+      "node_id_in": "ns=2;s=Application.UserInterface.OPC_Carriage1_Position",
+      "node_id_out": "ns=2;s=OPC UA Client.Tags.Carriage_1.Position",
+      "type": "INT",
+      "comment": "Положение каретки №1 (0 - сторона РТК плат, 100 - сторона РТК сборки)"
+    },
+    {
+      "name": "OPC_Carriage1_Status",
+      "node_id_in": "ns=2;s=Application.UserInterface.OPC_Carriage1_Status",
+      "node_id_out": "ns=2;s=OPC UA Client.Tags.Carriage_1.Status",
+      "type": "INT",
+      "comment": "Статус разгрузки каретки №1 (0 - ожидание, 100 - занята роботом, 200 - разгружена)"
+    },
+    {
+      "name": "OPC_Place5",
+      "node_id_in": "ns=2;s=Application.UserInterface.OPC_Place5",
+      "node_id_out": "ns=2;s=OPC UA Client.Tags.Carriage_2.Place_1",
+      "type": "INT",
+      "comment": "Каретка №2, ложемент №1 (0 - нет платы, 1 - есть плата)"
+    },
+    {
+      "name": "OPC_Place6",
+      "node_id_in": "ns=2;s=Application.UserInterface.OPC_Place6",
+      "node_id_out": "ns=2;s=OPC UA Client.Tags.Carriage_2.Place_2",
+      "type": "INT",
+      "comment": "Каретка №2, ложемент №2 (0 - нет платы, 1 - есть плата)"
+    },
+    {
+      "name": "OPC_Place7",
+      "node_id_in": "ns=2;s=Application.UserInterface.OPC_Place7",
+      "node_id_out": "ns=2;s=OPC UA Client.Tags.Carriage_2.Place_3",
+      "type": "INT",
+      "comment": "Каретка №2, ложемент №3 (0 - нет платы, 1 - есть плата)"
+    },
+    {
+      "name": "OPC_Place8",
+      "node_id_in": "ns=2;s=Application.UserInterface.OPC_Place8",
+      "node_id_out": "ns=2;s=OPC UA Client.Tags.Carriage_2.Place_4",
+      "type": "INT",
+      "comment": "Каретка №2, ложемент №4 (0 - нет платы, 1 - есть плата)"
+    },
+    {
+      "name": "OPC_Carriage2_Position",
+      "node_id_in": "ns=2;s=Application.UserInterface.OPC_Carriage2_Position",
+      "node_id_out": "ns=2;s=OPC UA Client.Tags.Carriage_2.Position",
+      "type": "INT",
+      "comment": "Положение каретки №2 (0 - сторона РТК плат, 100 - сторона РТК сборки)"
+    },
+    {
+      "name": "OPC_Carriage2_Status",
+      "node_id_in": "ns=2;s=Application.UserInterface.OPC_Carriage2_Status",
+      "node_id_out": "ns=2;s=OPC UA Client.Tags.Carriage_2.Status",
+      "type": "INT",
+      "comment": "Статус разгрузки каретки №2 (0 - ожидание, 100 - занята роботом, 200 - разгружена)"
+    }
+  ]
+}
