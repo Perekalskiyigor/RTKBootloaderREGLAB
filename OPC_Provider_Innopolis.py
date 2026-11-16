@@ -1,29 +1,119 @@
 
 import json
 import logging
-from pathlib import Path
-import logging
 import threading
-from opcua import Client, ua
 import time
 
-
-
-logger = logging.getLogger("RTKProviderInnopolis")
-
-
-
-import logging
-import threading
+from pathlib import Path
 from opcua import Client, ua
 
+
+# ============================================================
+# НАСТРОЙКИ
+# ============================================================
+
+CONFIG_FILE = "confiINOPOLIS.json"
+
+OPC_IN_URL = "opc.tcp://192.168.1.3:48010"
+OPC_OUT_URL = "opc.tcp://127.0.0.1:4840"
+
+RECONNECT_DELAY = 3
+
 logger = logging.getLogger("RTKProviderInnopolis")
 
 
+# ============================================================
+# КОНФИГУРАЦИЯ ЛОГИРОВАНИЯ
+# ============================================================
+
+def setup_logging():
+
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(asctime)s | %(levelname)s | %(message)s",
+        handlers=[
+            logging.StreamHandler(),
+            logging.FileHandler(
+                "OPC_Provider_Innopolis.log",
+                encoding="utf-8"
+            )
+        ],
+        force=True
+    )
+
+    # Служебные сообщения OPC UA не выводим
+    logging.getLogger("opcua").setLevel(logging.ERROR)
+
+
+# ============================================================
+# ЗАГРУЗКА КОНФИГУРАЦИИ
+# ============================================================
+
+def load_config(config_path=CONFIG_FILE):
+
+    path = Path(config_path)
+
+    if not path.is_file():
+        logger.error("Файл конфигурации не найден: %s", path)
+        return None
+
+    try:
+        with path.open("r", encoding="utf-8") as file:
+            config = json.load(file)
+
+        if not isinstance(config, dict):
+            raise ValueError("Конфигурация должна быть JSON-объектом")
+
+        if not isinstance(config.get("tags"), list):
+            raise ValueError("Отсутствует массив tags")
+
+        if not config["tags"]:
+            raise ValueError("Список tags пуст")
+
+        provider = config.get("provider", {})
+        interval = provider.get("poll_interval_ms", 1000)
+
+        if not isinstance(interval, (int, float)) or interval <= 0:
+            raise ValueError("poll_interval_ms должен быть больше 0")
+
+        names = set()
+
+        for tag in config["tags"]:
+
+            for field in ("name", "node_id_in", "node_id_out"):
+                if not isinstance(tag.get(field), str) or not tag[field]:
+                    raise ValueError(
+                        f"Некорректное поле {field}: {tag}"
+                    )
+
+            if tag["name"] in names:
+                raise ValueError(
+                    f"Повторяющийся тег: {tag['name']}"
+                )
+
+            names.add(tag["name"])
+
+        logger.info(
+            "Конфигурация загружена | Тегов: %s | Интервал: %s мс",
+            len(config["tags"]),
+            interval
+        )
+
+        return config
+
+    except (OSError, ValueError, TypeError) as error:
+        logger.error("Ошибка конфигурации: %s", error)
+        return None
+
+
+# ============================================================
+# OPC MAPPER
+# ============================================================
+
 class OPCMapper:
-    """Маппинг OPC UA тегов между двумя серверами."""
 
     def __init__(self, config, url_in, url_out):
+
         self.config = config
         self.tags = config["tags"]
 
@@ -31,138 +121,316 @@ class OPCMapper:
         self.url_out = url_out
 
         self.interval = (
-            config["provider"]["poll_interval_ms"] / 1000.0
+            config["provider"].get("poll_interval_ms", 1000) / 1000.0
         )
 
-        # Общие переменные
+        # Общий буфер:
+        # name -> (value, generation)
         self.shared_values = {}
+
         self.lock = threading.Lock()
 
-        # Управление потоками
+        # Номер поколения подключения OPC IN.
+        # Нужен, чтобы не использовать старые значения
+        # после потери связи.
+        self.input_generation = 0
+        self.input_connected = False
+
         self.stop_event = threading.Event()
         self.threads = []
 
-        # Типы данных из конфигурации
-        self.types = {
-            "INT": ua.VariantType.Int16,
-            "Int16": ua.VariantType.Int16,
-            "Int32": ua.VariantType.Int32,
-            "UInt16": ua.VariantType.UInt16,
-            "UInt32": ua.VariantType.UInt32,
-            "BOOL": ua.VariantType.Boolean,
-            "REAL": ua.VariantType.Float,
-            "FLOAT": ua.VariantType.Float
-        }
+    # --------------------------------------------------------
+    # ОЧИСТКА СОСТОЯНИЯ ВХОДА
+    # --------------------------------------------------------
+
+    def invalidate_input(self):
+
+        with self.lock:
+            self.input_connected = False
+            self.shared_values.clear()
+
+    # --------------------------------------------------------
+    # ПОТОК ЧТЕНИЯ OPC IN
+    # --------------------------------------------------------
 
     def read_incoming(self):
-        """Поток №1: чтение входящих OPC UA тегов."""
+
+        previous_values = {}
 
         while not self.stop_event.is_set():
+
             client = Client(self.url_in)
 
             try:
                 client.connect()
-                logger.info("OPC IN подключен: %s", self.url_in)
-
-                # Прогрев: получаем объекты узлов
-                nodes = {}
-
-                for tag in self.tags:
-                    name = tag["name"]
-                    node = client.get_node(tag["node_id_in"])
-
-                    # Проверяем доступность и тип
-                    node.get_data_type_as_variant_type()
-
-                    nodes[name] = node
 
                 logger.info(
-                    "OPC IN: прогрето %s узлов", len(nodes)
+                    "[OPC IN] Подключен: %s",
+                    self.url_in
                 )
 
+                nodes = {}
+
+                # Проверяем существование узлов
+                for tag in self.tags:
+
+                    name = tag["name"]
+                    node_id = tag["node_id_in"]
+
+                    try:
+                        node = client.get_node(node_id)
+                        actual_type = node.get_data_type_as_variant_type()
+
+                        nodes[name] = node
+
+                        logger.debug(
+                            "[OPC IN] NODE OK | %s | %s | %s",
+                            name,
+                            node_id,
+                            actual_type.name
+                        )
+
+                    except Exception as error:
+                        logger.error(
+                            "[OPC IN] NODE ERROR | %s | %s | %s",
+                            name,
+                            node_id,
+                            error
+                        )
+
+                logger.info(
+                    "[OPC IN] Узлов доступно: %s/%s",
+                    len(nodes),
+                    len(self.tags)
+                )
+
+                if len(nodes) != len(self.tags):
+                    raise RuntimeError(
+                        "Не все входящие OPC UA узлы доступны"
+                    )
+
+                # Каждое новое подключение получает новое поколение
+                with self.lock:
+                    self.input_generation += 1
+                    generation = self.input_generation
+                    self.shared_values.clear()
+                    self.input_connected = True
+
+                previous_values.clear()
+
+                # Основной цикл чтения
                 while not self.stop_event.is_set():
+
+                    current_values = {}
+
                     for name, node in nodes.items():
-                        try:
-                            value = node.get_value()
+                        value = node.get_value()
+                        current_values[name] = value
 
-                            # Блокируем только общий буфер
-                            with self.lock:
-                                self.shared_values[name] = value
+                    # Публикуем только полностью прочитанный набор
+                    with self.lock:
+                        self.shared_values = {
+                            name: (value, generation)
+                            for name, value in current_values.items()
+                        }
 
-                        except Exception as error:
-                            logger.error(
-                                "Ошибка чтения %s: %s",
-                                name, error
+                    # Логирование после успешного чтения
+                    for name, value in current_values.items():
+
+                        if name not in previous_values:
+
+                            logger.info(
+                                "[OPC IN] INIT   | %-28s = %s",
+                                name,
+                                value
                             )
-                            raise
+
+                        elif previous_values[name] != value:
+
+                            logger.info(
+                                "[OPC IN] CHANGE | %-28s | %s -> %s",
+                                name,
+                                previous_values[name],
+                                value
+                            )
+
+                        previous_values[name] = value
 
                     self.stop_event.wait(self.interval)
 
             except Exception as error:
-                logger.error("OPC IN: %s", error)
-                self.stop_event.wait(3)
+
+                if not self.stop_event.is_set():
+                    logger.error(
+                        "[OPC IN] Ошибка соединения/чтения: %s",
+                        error
+                    )
 
             finally:
+
+                self.invalidate_input()
+
                 try:
                     client.disconnect()
                 except Exception:
                     pass
 
+            if not self.stop_event.is_set():
+
+                logger.warning(
+                    "[OPC IN] Повторное подключение через %s сек",
+                    RECONNECT_DELAY
+                )
+
+                self.stop_event.wait(RECONNECT_DELAY)
+
+    # --------------------------------------------------------
+    # ПОТОК ЗАПИСИ OPC OUT
+    # --------------------------------------------------------
+
     def write_outgoing(self):
-        """Поток №2: запись значений в исходящие OPC UA теги."""
 
         while not self.stop_event.is_set():
+
             client = Client(self.url_out)
 
             try:
                 client.connect()
-                logger.info("OPC OUT подключен: %s", self.url_out)
-
-                # Прогрев исходящих узлов
-                nodes = {}
-
-                for tag in self.tags:
-                    name = tag["name"]
-                    node = client.get_node(tag["node_id_out"])
-
-                    # Проверяем, что узел существует
-                    node.get_data_type_as_variant_type()
-
-                    nodes[name] = node
 
                 logger.info(
-                    "OPC OUT: прогрето %s узлов", len(nodes)
+                    "[OPC OUT] Подключен: %s",
+                    self.url_out
                 )
+
+                nodes = {}
+                node_types = {}
+
+                # Проверяем узлы и реальные типы данных
+                for tag in self.tags:
+
+                    name = tag["name"]
+                    node_id = tag["node_id_out"]
+
+                    try:
+                        node = client.get_node(node_id)
+
+                        actual_type = (
+                            node.get_data_type_as_variant_type()
+                        )
+
+                        nodes[name] = node
+                        node_types[name] = actual_type
+
+                        logger.debug(
+                            "[OPC OUT] NODE OK | %s | %s | %s",
+                            name,
+                            node_id,
+                            actual_type.name
+                        )
+
+                    except Exception as error:
+
+                        logger.error(
+                            "[OPC OUT] NODE ERROR | %s | %s | %s",
+                            name,
+                            node_id,
+                            error
+                        )
+
+                logger.info(
+                    "[OPC OUT] Узлов доступно: %s/%s",
+                    len(nodes),
+                    len(self.tags)
+                )
+
+                if len(nodes) != len(self.tags):
+                    raise RuntimeError(
+                        "Не все исходящие OPC UA узлы доступны"
+                    )
+
+                # Последние успешно записанные значения.
+                # При переподключении сбрасываются.
+                previous_written = {}
+
+                last_generation = None
 
                 while not self.stop_event.is_set():
 
-                    # Снимок общего буфера
                     with self.lock:
+
+                        connected = self.input_connected
+                        generation = self.input_generation
+
                         values = self.shared_values.copy()
 
+                    # Если OPC IN отключён — ничего не пишем
+                    if not connected or not values:
+
+                        self.stop_event.wait(self.interval)
+                        continue
+
+                    # После переподключения входа
+                    # принудительно обновляем все значения
+                    if generation != last_generation:
+
+                        previous_written.clear()
+                        last_generation = generation
+
+                        logger.info(
+                            "[OPC OUT] Новое поколение данных IN: %s",
+                            generation
+                        )
+
                     for tag in self.tags:
+
+                        if self.stop_event.is_set():
+                            break
+
                         name = tag["name"]
 
-                        # Ещё не получили значение
                         if name not in values:
                             continue
 
+                        raw_value, value_generation = values[name]
+
+                        # Не используем значения старого подключения
+                        if value_generation != generation:
+                            continue
+
                         try:
-                            value = values[name]
 
-                            # Тип данных из JSON
-                            type_name = tag["type"]
-                            variant_type = self.types[type_name]
+                            variant_type = node_types[name]
 
-                            # Преобразование значения
+                            # Преобразование в реальный тип
                             if variant_type == ua.VariantType.Boolean:
-                                value = bool(value)
-                            elif variant_type == ua.VariantType.Float:
-                                value = float(value)
-                            else:
-                                value = int(value)
+                                value = bool(raw_value)
 
-                            # Формируем OPC UA значение
+                            elif variant_type in (
+                                ua.VariantType.Float,
+                                ua.VariantType.Double
+                            ):
+                                value = float(raw_value)
+
+                            else:
+                                value = int(raw_value)
+
+                            # Не записываем одинаковые значения
+                            if (
+                                name in previous_written
+                                and previous_written[name] == value
+                            ):
+                                continue
+
+                            # Повторно проверяем актуальность входа
+                            with self.lock:
+                                valid = (
+                                    self.input_connected
+                                    and self.input_generation == generation
+                                )
+
+                            if not valid:
+                                break
+
                             variant = ua.Variant(
                                 value,
                                 variant_type
@@ -170,35 +438,86 @@ class OPCMapper:
 
                             data_value = ua.DataValue(variant)
 
-                            # Запись в исходящий узел
                             nodes[name].set_value(data_value)
 
-                        except (ValueError, TypeError, KeyError, OverflowError) as error:
+                            # Логируем только успешную запись
+                            if name not in previous_written:
+
+                                logger.info(
+                                    "[OPC OUT] INIT   | %-28s = %s",
+                                    name,
+                                    value
+                                )
+
+                            else:
+
+                                logger.info(
+                                    "[OPC OUT] CHANGE | %-28s | %s -> %s",
+                                    name,
+                                    previous_written[name],
+                                    value
+                                )
+
+                            previous_written[name] = value
+
+                        except (
+                            ValueError,
+                            TypeError,
+                            OverflowError
+                        ) as error:
+
                             logger.error(
-                                "Ошибка данных %s: %s",
-                                name, error
+                                "[OPC OUT] DATA ERROR | %s | %s",
+                                name,
+                                error
                             )
+
                         except Exception as error:
+
                             logger.error(
-                                "Ошибка записи %s: %s",
-                                name, error
+                                "[OPC OUT] WRITE ERROR | %s | %s",
+                                name,
+                                error
                             )
+
                             raise
 
                     self.stop_event.wait(self.interval)
 
             except Exception as error:
-                logger.error("OPC OUT: %s", error)
-                self.stop_event.wait(3)
+
+                if not self.stop_event.is_set():
+
+                    logger.error(
+                        "[OPC OUT] Ошибка соединения/записи: %s",
+                        error
+                    )
 
             finally:
+
                 try:
                     client.disconnect()
                 except Exception:
                     pass
 
+            if not self.stop_event.is_set():
+
+                logger.warning(
+                    "[OPC OUT] Повторное подключение через %s сек",
+                    RECONNECT_DELAY
+                )
+
+                self.stop_event.wait(RECONNECT_DELAY)
+
+    # --------------------------------------------------------
+    # ЗАПУСК
+    # --------------------------------------------------------
+
     def start(self):
-        """Запуск двух потоков."""
+
+        if any(thread.is_alive() for thread in self.threads):
+            logger.warning("OPC Mapper уже запущен")
+            return
 
         self.stop_event.clear()
 
@@ -220,86 +539,56 @@ class OPCMapper:
 
         logger.info("OPC Mapper запущен")
 
+    # --------------------------------------------------------
+    # ОСТАНОВКА
+    # --------------------------------------------------------
+
     def stop(self):
-        """Остановка потоков."""
+
+        logger.info("Остановка OPC Mapper...")
 
         self.stop_event.set()
 
         for thread in self.threads:
-            thread.join()
+            thread.join(timeout=10)
+
+        self.invalidate_input()
 
         logger.info("OPC Mapper остановлен")
 
 
+# ============================================================
+# MAIN
+# ============================================================
 
+def main():
 
-def load_config(config_path="confiINOPOLIS.json"):
-    """Загрузка конфигурации RTK Provider."""
-
-    path = Path(config_path)
-
-    if not path.is_file():
-        logger.error("Ошибка: файл конфигурации не найден: %s", path)
-        return None
-
-    try:
-        with path.open("r", encoding="utf-8") as file:
-            config = json.load(file)
-
-        if not isinstance(config, dict):
-            raise ValueError("Конфигурация должна быть JSON-объектом")
-
-        if not isinstance(config.get("tags"), list):
-            raise ValueError("В конфигурации отсутствует массив tags")
-
-        logger.info("ОК: файл конфигурации найден и загружен")
-        return config
-
-    except (OSError, ValueError) as error:
-        logger.error("Ошибка: конфигурация не загружена: %s", error)
-        return None
-
-
-def print_tags(config):
-    """Вывод списка пар OPC UA тегов из конфигурации."""
-
-    tags = config.get("tags", [])
-
-    print(f"\nЗагружено пар тегов: {len(tags)}")
-    print("=" * 70)
-
-    for tag in tags:
-        print(f"Name:        {tag['name']}")
-        print(f"Node ID IN:  {tag['node_id_in']}")
-        print(f"Node ID OUT: {tag['node_id_out']}")
-        print(f"Type:        {tag['type']}")
-        print("-" * 70)
-
-
-# Запуск
-if __name__ == "__main__":
-
-    logging.basicConfig(
-        level=logging.INFO,
-        format="%(asctime)s | %(levelname)s | %(message)s"
-    )
+    setup_logging()
 
     config = load_config()
 
-    if config is not None:
-        print_tags(config)
+    if config is None:
+        return
 
-        mapper = OPCMapper(
-            config=config,
-            url_in="opc.tcp://192.168.1.3:48010",
-            url_out="opc.tcp://127.0.0.1:4840"
-        )
+    mapper = OPCMapper(
+        config=config,
+        url_in=OPC_IN_URL,
+        url_out=OPC_OUT_URL
+    )
 
-        try:
-            mapper.start()
+    try:
 
-            while True:
-                time.sleep(1)
+        mapper.start()
 
-        except KeyboardInterrupt:
-            mapper.stop()
+        while True:
+            time.sleep(1)
+
+    except KeyboardInterrupt:
+        logger.info("Получен сигнал остановки")
+
+    finally:
+        mapper.stop()
+
+
+if __name__ == "__main__":
+    main()
