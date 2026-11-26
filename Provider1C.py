@@ -54,7 +54,6 @@ def getOrders():
         logger4.exception(f"[Provider1C] Неизвестная ошибка: {e}")
 
 
-
 def fetch_data(order):
     logger4.info(f"[Provider1C] Вызвана fetch_data(order={order})")
       
@@ -180,7 +179,7 @@ def fetch_data(order):
 # db_connection = SQLite.DatabaseConnection()
 
 # getOrders()
-# dict = fetch_data("ЗНП-48378.1.1")
+# dict = fetch_data("ЗНП-58739.1.1")
 # print(dict)
 
 

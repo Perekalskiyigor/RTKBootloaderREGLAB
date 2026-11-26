@@ -1905,7 +1905,7 @@ class Table:
             time.sleep(retry_delay)
 
 
-        # метод прошивки
+      # метод прошивки # макс отредачил 23_11
     def start_sewing(self, photodata, loge, max_attempts=3, retry_delay=1):
         global Tray1, Tray2, Tray3, user
         """
@@ -1947,23 +1947,31 @@ class Table:
             print(f"Не могу получить номер стола для прошивальщика {self.number}")
             logger4.critical(f"Не могу получить номер стола для прошивальщика {self.number}")
 
-        
+        # Номер ложемента для API прошивальщика
+        # Внутренний loge НЕ меняем
+        api_loge = 3 - loge
+
+        logger4.info(
+            f"[SEWING] Стол {self.number}: "
+            f"внутреннее ложе={loge}, "
+            f"ложе для API={api_loge}, DM={photodata}"
+        )
         # Инициализируем загрузчик прошивки
         db_connection_loader = SQL.DatabaseConnection()
         firmware_loader = Bot.FirmwareLoader(
-            db_connection_loader, 
+            db_connection_loader,
             igle_table_choose,
-            stand_id, 
-            Order, 
-            photodata, 
-            loge
+            stand_id,
+            Order,
+            photodata,
+            api_loge
         )
         
         attempt = 0
         while attempt < max_attempts:
             attempt += 1
             try:
-                result, error_description = firmware_loader.loader(photodata, loge, user)
+                result, error_description = firmware_loader.loader(photodata, api_loge, user)
                 is_ok = error_description in (1, True, "1")
                 SQLite.insert_log(
                     f"Завершена прошивка платы {photodata} на {loge} "

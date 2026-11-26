@@ -8,6 +8,9 @@ import logging
 import os
 import shutil
 from pathlib import Path
+import urllib3
+urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
+
 
 
 logger1c = logging.getLogger("API1CLog")
@@ -30,25 +33,7 @@ if not logger1c.handlers:
 # Не передаём сообщения в общий root logger
 logger1c.propagate = False
 
-# Загрузка конфигурации
-config = configparser.ConfigParser()
-config.read('config.ini')
 
-WHISKEY_LOG_DIR = r"\\Whiskey\erp$\1C_RTK_CMPP_Logs"
-
-url_send_data = config['server']['url']
-username = config['server']['username']
-password = config['server']['password']
-url_token = config['server']['url_token']
-
-import requests
-import json
-import logging
-import configparser
-import datetime
-import urllib3
-
-urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
 config = configparser.ConfigParser()
 config.read('config.ini', encoding='utf-8')
@@ -57,9 +42,8 @@ url_send_data = config['server']['url']
 username = config['server']['username']
 password = config['server']['password']
 url_token = config['server']['url_token']
-
-
-WHISKEY_LOG_DIR = r"\\Whiskey\erp$\1C_RTK_CMPP_Logs"
+id_rtk = config['server']['id_rtk']
+WHISKEY_LOG_DIR = config['server']['log_path']
 
 
 def copy_log_to_whiskey(full_log_path):
@@ -196,7 +180,7 @@ def send_success_log(board_dict):
     board_output_time = ts.get("board_output_time", now)
 
     payload = {
-        "rtk_id": "RTK_R050_BoardsIO_1",
+        "rtk_id": id_rtk,
         "order": board_dict["order"],
         "version": board_dict["version"],
         "message_type": board_dict.get("message_type"),  # если нужно — раскомментировать
@@ -301,7 +285,7 @@ def send_unsuccess_log(board_dict):
     )
 
     payload = {
-        "rtk_id": "RTK_R050_BoardsIO_1",
+        "rtk_id": id_rtk,
         "order": board_dict["order"],
         "version": board_dict["version"],
         "message_type": board_dict.get("message_type"),

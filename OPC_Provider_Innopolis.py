@@ -1,58 +1,37 @@
-
 import json
 import logging
 import threading
 import time
-
 from pathlib import Path
 from opcua import Client, ua
-
 
 # ============================================================
 # НАСТРОЙКИ
 # ============================================================
 
 CONFIG_FILE = "confiINOPOLIS.json"
-
-OPC_IN_URL = "opc.tcp://192.168.1.3:48010"
-OPC_OUT_URL = "opc.tcp://127.0.0.1:4840"
-
+OPC_3_URL = "opc.tcp://192.168.1.3:48010"
+OPC_14_URL = "opc.tcp://192.168.1.14:4840"
 RECONNECT_DELAY = 3
 
 logger = logging.getLogger("RTKProviderInnopolis")
 
 
-# ============================================================
-# КОНФИГУРАЦИЯ ЛОГИРОВАНИЯ
-# ============================================================
-
 def setup_logging():
-
     logging.basicConfig(
         level=logging.INFO,
         format="%(asctime)s | %(levelname)s | %(message)s",
         handlers=[
             logging.StreamHandler(),
-            logging.FileHandler(
-                "OPC_Provider_Innopolis.log",
-                encoding="utf-8"
-            )
+            logging.FileHandler("OPC_Provider_Innopolis.log", encoding="utf-8")
         ],
         force=True
     )
-
-    # Служебные сообщения OPC UA не выводим
     logging.getLogger("opcua").setLevel(logging.ERROR)
 
 
-# ============================================================
-# ЗАГРУЗКА КОНФИГУРАЦИИ
-# ============================================================
-
 def load_config(config_path=CONFIG_FILE):
-
     path = Path(config_path)
-
     if not path.is_file():
         logger.error("Файл конфигурации не найден: %s", path)
         return None
@@ -61,44 +40,28 @@ def load_config(config_path=CONFIG_FILE):
         with path.open("r", encoding="utf-8") as file:
             config = json.load(file)
 
-        if not isinstance(config, dict):
-            raise ValueError("Конфигурация должна быть JSON-объектом")
+        if not isinstance(config, dict) or not config.get("tags"):
+            raise ValueError("Некорректная структура конфигурации или пустой список tags")
 
-        if not isinstance(config.get("tags"), list):
-            raise ValueError("Отсутствует массив tags")
-
-        if not config["tags"]:
-            raise ValueError("Список tags пуст")
-
-        provider = config.get("provider", {})
-        interval = provider.get("poll_interval_ms", 1000)
-
+        interval = config.get("provider", {}).get("poll_interval_ms", 1000)
         if not isinstance(interval, (int, float)) or interval <= 0:
             raise ValueError("poll_interval_ms должен быть больше 0")
 
         names = set()
-
         for tag in config["tags"]:
-
             for field in ("name", "node_id_in", "node_id_out"):
                 if not isinstance(tag.get(field), str) or not tag[field]:
-                    raise ValueError(
-                        f"Некорректное поле {field}: {tag}"
-                    )
+                    raise ValueError(f"Некорректное поле {field}: {tag}")
+
+            access = tag.get("access", "r/w")
+            if access not in ("r", "r/w"):
+                raise ValueError(f"Некорректное поле access (ожидается 'r' или 'r/w'): {tag}")
 
             if tag["name"] in names:
-                raise ValueError(
-                    f"Повторяющийся тег: {tag['name']}"
-                )
-
+                raise ValueError(f"Повторяющийся тег: {tag['name']}")
             names.add(tag["name"])
 
-        logger.info(
-            "Конфигурация загружена | Тегов: %s | Интервал: %s мс",
-            len(config["tags"]),
-            interval
-        )
-
+        logger.info("Конфигурация загружена | Тегов: %s | Интервал: %s мс", len(config["tags"]), interval)
         return config
 
     except (OSError, ValueError, TypeError) as error:
@@ -106,489 +69,307 @@ def load_config(config_path=CONFIG_FILE):
         return None
 
 
-# ============================================================
-# OPC MAPPER
-# ============================================================
+def cast_value(raw_value, variant_type):
+    if variant_type == ua.VariantType.Boolean:
+        return bool(raw_value)
+    if variant_type in (ua.VariantType.Float, ua.VariantType.Double):
+        return float(raw_value)
+    return int(raw_value)
 
-class OPCMapper:
 
-    def __init__(self, config, url_in, url_out):
+class BidirectionalOPCMapper:
 
+    def __init__(self, config, url_3, url_14):
         self.config = config
         self.tags = config["tags"]
+        self.url_3 = url_3
+        self.url_14 = url_14
+        self.interval = config.get("provider", {}).get("poll_interval_ms", 1000) / 1000.0
 
-        self.url_in = url_in
-        self.url_out = url_out
-
-        self.interval = (
-            config["provider"].get("poll_interval_ms", 1000) / 1000.0
-        )
-
-        # Общий буфер:
-        # name -> (value, generation)
-        self.shared_values = {}
+        # Разделяем теги по направлению потока
+        # r/w на 14 -> читаем с .3, пишем в .14
+        self.tags_3_to_14 = [t for t in self.tags if t.get("access", "r/w") == "r/w"]
+        # r на 14   -> читаем с .14, пишем в .3
+        self.tags_14_to_3 = [t for t in self.tags if t.get("access") == "r"]
 
         self.lock = threading.Lock()
 
-        # Номер поколения подключения OPC IN.
-        # Нужен, чтобы не использовать старые значения
-        # после потери связи.
-        self.input_generation = 0
-        self.input_connected = False
+        # Буфер данных: .3 -> .14
+        self.buf_3_to_14 = {}
+        self.gen_3 = 0
+        self.conn_3 = False
+
+        # Буфер данных: .14 -> .3
+        self.buf_14_to_3 = {}
+        self.gen_14 = 0
+        self.conn_14 = False
 
         self.stop_event = threading.Event()
         self.threads = []
 
+    def _check_writable(self, node, tag_name, server_label):
+        try:
+            access_level = node.get_attribute(ua.AttributeIds.AccessLevel).Value.Value
+            if not (access_level & ua.AccessLevel.CurrentWrite):
+                logger.warning("[%s] Узел %s доступен только для чтения на сервере (запись отключена)", server_label, tag_name)
+                return False
+            return True
+        except Exception:
+            return True
+
     # --------------------------------------------------------
-    # ОЧИСТКА СОСТОЯНИЯ ВХОДА
+    # ПОТОК СЕРВЕРА 192.168.1.3 (читает r/w, пишет r)
     # --------------------------------------------------------
-
-    def invalidate_input(self):
-
-        with self.lock:
-            self.input_connected = False
-            self.shared_values.clear()
-
-    # --------------------------------------------------------
-    # ПОТОК ЧТЕНИЯ OPC IN
-    # --------------------------------------------------------
-
-    def read_incoming(self):
-
-        previous_values = {}
+    def worker_3(self):
+        prev_read = {}
 
         while not self.stop_event.is_set():
-
-            client = Client(self.url_in)
-
+            client = Client(self.url_3)
             try:
                 client.connect()
+                logger.info("[OPC .3] Подключен: %s", self.url_3)
 
-                logger.info(
-                    "[OPC IN] Подключен: %s",
-                    self.url_in
-                )
+                read_nodes = {}
+                write_nodes = {}
+                write_types = {}
 
-                nodes = {}
+                for tag in self.tags_3_to_14:
+                    node = client.get_node(tag["node_id_in"])
+                    _ = node.get_data_type_as_variant_type()
+                    read_nodes[tag["name"]] = node
 
-                # Проверяем существование узлов
-                for tag in self.tags:
+                for tag in self.tags_14_to_3:
+                    node = client.get_node(tag["node_id_in"])
+                    vtype = node.get_data_type_as_variant_type()
+                    if self._check_writable(node, tag["name"], "OPC .3"):
+                        write_nodes[tag["name"]] = node
+                        write_types[tag["name"]] = vtype
 
-                    name = tag["name"]
-                    node_id = tag["node_id_in"]
-
-                    try:
-                        node = client.get_node(node_id)
-                        actual_type = node.get_data_type_as_variant_type()
-
-                        nodes[name] = node
-
-                        logger.debug(
-                            "[OPC IN] NODE OK | %s | %s | %s",
-                            name,
-                            node_id,
-                            actual_type.name
-                        )
-
-                    except Exception as error:
-                        logger.error(
-                            "[OPC IN] NODE ERROR | %s | %s | %s",
-                            name,
-                            node_id,
-                            error
-                        )
-
-                logger.info(
-                    "[OPC IN] Узлов доступно: %s/%s",
-                    len(nodes),
-                    len(self.tags)
-                )
-
-                if len(nodes) != len(self.tags):
-                    raise RuntimeError(
-                        "Не все входящие OPC UA узлы доступны"
-                    )
-
-                # Каждое новое подключение получает новое поколение
                 with self.lock:
-                    self.input_generation += 1
-                    generation = self.input_generation
-                    self.shared_values.clear()
-                    self.input_connected = True
+                    self.gen_3 += 1
+                    current_gen = self.gen_3
+                    self.buf_3_to_14.clear()
+                    self.conn_3 = True
 
-                previous_values.clear()
+                prev_read.clear()
+                prev_written = {}
+                last_remote_gen = None
 
-                # Основной цикл чтения
                 while not self.stop_event.is_set():
-
+                    # 1. Читаем теги для отправки на .14
                     current_values = {}
-
-                    for name, node in nodes.items():
-                        value = node.get_value()
-                        current_values[name] = value
-
-                    # Публикуем только полностью прочитанный набор
-                    with self.lock:
-                        self.shared_values = {
-                            name: (value, generation)
-                            for name, value in current_values.items()
-                        }
-
-                    # Логирование после успешного чтения
-                    for name, value in current_values.items():
-
-                        if name not in previous_values:
-
-                            logger.info(
-                                "[OPC IN] INIT   | %-28s = %s",
-                                name,
-                                value
-                            )
-
-                        elif previous_values[name] != value:
-
-                            logger.info(
-                                "[OPC IN] CHANGE | %-28s | %s -> %s",
-                                name,
-                                previous_values[name],
-                                value
-                            )
-
-                        previous_values[name] = value
-
-                    self.stop_event.wait(self.interval)
-
-            except Exception as error:
-
-                if not self.stop_event.is_set():
-                    logger.error(
-                        "[OPC IN] Ошибка соединения/чтения: %s",
-                        error
-                    )
-
-            finally:
-
-                self.invalidate_input()
-
-                try:
-                    client.disconnect()
-                except Exception:
-                    pass
-
-            if not self.stop_event.is_set():
-
-                logger.warning(
-                    "[OPC IN] Повторное подключение через %s сек",
-                    RECONNECT_DELAY
-                )
-
-                self.stop_event.wait(RECONNECT_DELAY)
-
-    # --------------------------------------------------------
-    # ПОТОК ЗАПИСИ OPC OUT
-    # --------------------------------------------------------
-
-    def write_outgoing(self):
-
-        while not self.stop_event.is_set():
-
-            client = Client(self.url_out)
-
-            try:
-                client.connect()
-
-                logger.info(
-                    "[OPC OUT] Подключен: %s",
-                    self.url_out
-                )
-
-                nodes = {}
-                node_types = {}
-
-                # Проверяем узлы и реальные типы данных
-                for tag in self.tags:
-
-                    name = tag["name"]
-                    node_id = tag["node_id_out"]
-
-                    try:
-                        node = client.get_node(node_id)
-
-                        actual_type = (
-                            node.get_data_type_as_variant_type()
-                        )
-
-                        nodes[name] = node
-                        node_types[name] = actual_type
-
-                        logger.debug(
-                            "[OPC OUT] NODE OK | %s | %s | %s",
-                            name,
-                            node_id,
-                            actual_type.name
-                        )
-
-                    except Exception as error:
-
-                        logger.error(
-                            "[OPC OUT] NODE ERROR | %s | %s | %s",
-                            name,
-                            node_id,
-                            error
-                        )
-
-                logger.info(
-                    "[OPC OUT] Узлов доступно: %s/%s",
-                    len(nodes),
-                    len(self.tags)
-                )
-
-                if len(nodes) != len(self.tags):
-                    raise RuntimeError(
-                        "Не все исходящие OPC UA узлы доступны"
-                    )
-
-                # Последние успешно записанные значения.
-                # При переподключении сбрасываются.
-                previous_written = {}
-
-                last_generation = None
-
-                while not self.stop_event.is_set():
+                    for name, node in read_nodes.items():
+                        val = node.get_value()
+                        current_values[name] = val
 
                     with self.lock:
+                        self.buf_3_to_14 = {k: (v, current_gen) for k, v in current_values.items()}
 
-                        connected = self.input_connected
-                        generation = self.input_generation
+                    for name, val in current_values.items():
+                        if name not in prev_read:
+                            logger.info("[OPC .3  READ ] INIT   | %-28s = %s", name, val)
+                        elif prev_read[name] != val:
+                            logger.info("[OPC .3  READ ] CHANGE | %-28s | %s -> %s", name, prev_read[name], val)
+                        prev_read[name] = val
 
-                        values = self.shared_values.copy()
+                    # 2. Пишем теги, пришедшие с .14
+                    with self.lock:
+                        r_conn = self.conn_14
+                        r_gen = self.gen_14
+                        incoming = self.buf_14_to_3.copy()
 
-                    # Если OPC IN отключён — ничего не пишем
-                    if not connected or not values:
+                    if r_conn and incoming:
+                        if r_gen != last_remote_gen:
+                            prev_written.clear()
+                            last_remote_gen = r_gen
 
-                        self.stop_event.wait(self.interval)
-                        continue
-
-                    # После переподключения входа
-                    # принудительно обновляем все значения
-                    if generation != last_generation:
-
-                        previous_written.clear()
-                        last_generation = generation
-
-                        logger.info(
-                            "[OPC OUT] Новое поколение данных IN: %s",
-                            generation
-                        )
-
-                    for tag in self.tags:
-
-                        if self.stop_event.is_set():
-                            break
-
-                        name = tag["name"]
-
-                        if name not in values:
-                            continue
-
-                        raw_value, value_generation = values[name]
-
-                        # Не используем значения старого подключения
-                        if value_generation != generation:
-                            continue
-
-                        try:
-
-                            variant_type = node_types[name]
-
-                            # Преобразование в реальный тип
-                            if variant_type == ua.VariantType.Boolean:
-                                value = bool(raw_value)
-
-                            elif variant_type in (
-                                ua.VariantType.Float,
-                                ua.VariantType.Double
-                            ):
-                                value = float(raw_value)
-
-                            else:
-                                value = int(raw_value)
-
-                            # Не записываем одинаковые значения
-                            if (
-                                name in previous_written
-                                and previous_written[name] == value
-                            ):
+                        for name, node in write_nodes.items():
+                            if name not in incoming:
+                                continue
+                            raw_val, val_gen = incoming[name]
+                            if val_gen != r_gen:
                                 continue
 
-                            # Повторно проверяем актуальность входа
-                            with self.lock:
-                                valid = (
-                                    self.input_connected
-                                    and self.input_generation == generation
-                                )
-
-                            if not valid:
+                            val = cast_value(raw_val, write_types[name])
+                            if name in prev_written and prev_written[name] == val:
+                                continue
+                            
+                            
+                            try:
+                                node.set_value(ua.DataValue(ua.Variant(val, write_types[name])))
+                                if name not in prev_written:
+                                    logger.info("[OPC .3  WRITE] INIT   | %-28s = %s", name, val)
+                                else:
+                                    logger.info("[OPC .3  WRITE] CHANGE | %-28s | %s -> %s", name, prev_written[name], val)
+                                prev_written[name] = val
+                            except Exception as write_err:
+                                logger.error("[OPC .14 WRITE ERROR] Узел %-28s | %s", name, write_err)
+                                # Убираем проблемный узел из списка записи до следующего переподключения
+                                write_nodes.pop(name, None)
                                 break
-
-                            variant = ua.Variant(
-                                value,
-                                variant_type
-                            )
-
-                            data_value = ua.DataValue(variant)
-
-                            nodes[name].set_value(data_value)
-
-                            # Логируем только успешную запись
-                            if name not in previous_written:
-
-                                logger.info(
-                                    "[OPC OUT] INIT   | %-28s = %s",
-                                    name,
-                                    value
-                                )
-
-                            else:
-
-                                logger.info(
-                                    "[OPC OUT] CHANGE | %-28s | %s -> %s",
-                                    name,
-                                    previous_written[name],
-                                    value
-                                )
-
-                            previous_written[name] = value
-
-                        except (
-                            ValueError,
-                            TypeError,
-                            OverflowError
-                        ) as error:
-
-                            logger.error(
-                                "[OPC OUT] DATA ERROR | %s | %s",
-                                name,
-                                error
-                            )
-
-                        except Exception as error:
-
-                            logger.error(
-                                "[OPC OUT] WRITE ERROR | %s | %s",
-                                name,
-                                error
-                            )
-
-                            raise
 
                     self.stop_event.wait(self.interval)
 
             except Exception as error:
-
                 if not self.stop_event.is_set():
-
-                    logger.error(
-                        "[OPC OUT] Ошибка соединения/записи: %s",
-                        error
-                    )
-
+                    logger.error("[OPC .3] Ошибка: %s", error)
             finally:
-
+                with self.lock:
+                    self.conn_3 = False
+                    self.buf_3_to_14.clear()
                 try:
                     client.disconnect()
                 except Exception:
                     pass
 
             if not self.stop_event.is_set():
-
-                logger.warning(
-                    "[OPC OUT] Повторное подключение через %s сек",
-                    RECONNECT_DELAY
-                )
-
+                logger.warning("[OPC .3] Повторное подключение через %s сек", RECONNECT_DELAY)
                 self.stop_event.wait(RECONNECT_DELAY)
 
     # --------------------------------------------------------
-    # ЗАПУСК
+    # ПОТОК СЕРВЕРА 192.168.1.14 (читает r, пишет r/w)
     # --------------------------------------------------------
+    def worker_14(self):
+        prev_read = {}
+
+        while not self.stop_event.is_set():
+            client = Client(self.url_14)
+            try:
+                client.connect()
+                logger.info("[OPC .14] Подключен: %s", self.url_14)
+
+                read_nodes = {}
+                write_nodes = {}
+                write_types = {}
+
+                for tag in self.tags_14_to_3:
+                    node = client.get_node(tag["node_id_out"])
+                    _ = node.get_data_type_as_variant_type()
+                    read_nodes[tag["name"]] = node
+
+                for tag in self.tags_3_to_14:
+                    node = client.get_node(tag["node_id_out"])
+                    vtype = node.get_data_type_as_variant_type()
+                    if self._check_writable(node, tag["name"], "OPC .14"):
+                        write_nodes[tag["name"]] = node
+                        write_types[tag["name"]] = vtype
+
+                with self.lock:
+                    self.gen_14 += 1
+                    current_gen = self.gen_14
+                    self.buf_14_to_3.clear()
+                    self.conn_14 = True
+
+                prev_read.clear()
+                prev_written = {}
+                last_remote_gen = None
+
+                while not self.stop_event.is_set():
+                    # 1. Читаем теги 'r' для отправки на .3
+                    current_values = {}
+                    for name, node in read_nodes.items():
+                        val = node.get_value()
+                        current_values[name] = val
+
+                    with self.lock:
+                        self.buf_14_to_3 = {k: (v, current_gen) for k, v in current_values.items()}
+
+                    for name, val in current_values.items():
+                        if name not in prev_read:
+                            logger.info("[OPC .14 READ ] INIT   | %-28s = %s", name, val)
+                        elif prev_read[name] != val:
+                            logger.info("[OPC .14 READ ] CHANGE | %-28s | %s -> %s", name, prev_read[name], val)
+                        prev_read[name] = val
+
+                    # 2. Пишем теги 'r/w', пришедшие с .3
+                    with self.lock:
+                        r_conn = self.conn_3
+                        r_gen = self.gen_3
+                        incoming = self.buf_3_to_14.copy()
+
+                    if r_conn and incoming:
+                        if r_gen != last_remote_gen:
+                            prev_written.clear()
+                            last_remote_gen = r_gen
+
+                        for name, node in write_nodes.items():
+                            if name not in incoming:
+                                continue
+                            raw_val, val_gen = incoming[name]
+                            if val_gen != r_gen:
+                                continue
+
+                            val = cast_value(raw_val, write_types[name])
+                            if name in prev_written and prev_written[name] == val:
+                                continue
+                            
+                            try:
+                                node.set_value(ua.DataValue(ua.Variant(val, write_types[name])))
+                                if name not in prev_written:
+                                    logger.info("[OPC .14 WRITE] INIT   | %-28s = %s", name, val)
+                                else:
+                                    logger.info("[OPC .14 WRITE] CHANGE | %-28s | %s -> %s", name, prev_written[name], val)
+                                prev_written[name] = val
+                            except Exception as write_err:
+                                logger.error("[OPC .14 WRITE ERROR] Узел %-28s | %s", name, write_err)
+                                # Убираем проблемный узел из списка записи до следующего переподключения
+                                write_nodes.pop(name, None)
+                                break
+                    self.stop_event.wait(self.interval)
+
+            except Exception as error:
+                if not self.stop_event.is_set():
+                    logger.error("[OPC .14] Ошибка: %s", error)
+            finally:
+                with self.lock:
+                    self.conn_14 = False
+                    self.buf_14_to_3.clear()
+                try:
+                    client.disconnect()
+                except Exception:
+                    pass
+
+            if not self.stop_event.is_set():
+                logger.warning("[OPC .14] Повторное подключение через %s сек", RECONNECT_DELAY)
+                self.stop_event.wait(RECONNECT_DELAY)
 
     def start(self):
-
-        if any(thread.is_alive() for thread in self.threads):
-            logger.warning("OPC Mapper уже запущен")
+        if any(t.is_alive() for t in self.threads):
             return
-
         self.stop_event.clear()
-
         self.threads = [
-            threading.Thread(
-                target=self.read_incoming,
-                name="OPC_IN",
-                daemon=True
-            ),
-            threading.Thread(
-                target=self.write_outgoing,
-                name="OPC_OUT",
-                daemon=True
-            )
+            threading.Thread(target=self.worker_3, name="OPC_3", daemon=True),
+            threading.Thread(target=self.worker_14, name="OPC_14", daemon=True),
         ]
-
-        for thread in self.threads:
-            thread.start()
-
-        logger.info("OPC Mapper запущен")
-
-    # --------------------------------------------------------
-    # ОСТАНОВКА
-    # --------------------------------------------------------
+        for t in self.threads:
+            t.start()
+        logger.info("Двусторонний OPC Mapper запущен")
 
     def stop(self):
-
         logger.info("Остановка OPC Mapper...")
-
         self.stop_event.set()
-
-        for thread in self.threads:
-            thread.join(timeout=10)
-
-        self.invalidate_input()
-
+        for t in self.threads:
+            t.join(timeout=10)
         logger.info("OPC Mapper остановлен")
 
 
-# ============================================================
-# MAIN
-# ============================================================
-
 def main():
-
     setup_logging()
-
     config = load_config()
-
     if config is None:
         return
 
-    mapper = OPCMapper(
-        config=config,
-        url_in=OPC_IN_URL,
-        url_out=OPC_OUT_URL
-    )
-
+    mapper = BidirectionalOPCMapper(config=config, url_3=OPC_3_URL, url_14=OPC_14_URL)
     try:
-
         mapper.start()
-
         while True:
             time.sleep(1)
-
     except KeyboardInterrupt:
         logger.info("Получен сигнал остановки")
-
     finally:
         mapper.stop()
 
 
 if __name__ == "__main__":
     main()
+
