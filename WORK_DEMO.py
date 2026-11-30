@@ -14,6 +14,7 @@ import SQLite
 import Mertech_scanner
 import BoardAprove
 #import TrayVision
+from ReadyTrays import ReadyTrays, TrayStateError
 
 
 
@@ -277,13 +278,16 @@ shared_data = {
 
 shared_data_lock = threading.Lock()
 
+# Общий менеджер двух пневмокареток
+ready_trays = ReadyTrays(max_state_age=3.0)
+
 
 
 
 ##################################Логеры##########################################################################
 # Set up basic logging configuration
 logging.basicConfig(
-    filename='RTK.log',
+    filename='Work_DEMO_Log.log',
     level=logging.INFO,
     format=' %(asctime)s - MAIN - %(levelname)s - %(message)s',
     encoding='utf-8'
@@ -589,6 +593,34 @@ class OPCClient:
             f"[OPC] Запись в опс завершилась ошибкой | nodeid={nodeid} | value={value} | type={vtype} | error={e}")
             print(f"[OPC] write fail {nodeid}: {e}")
 
+    def read_karetka(self, name):
+        nodeid = f'ns=2;s=Application.UserInterface.{name}'
+        node = self._get_node(nodeid)
+
+        if node is None:
+            raise RuntimeError(f'Не найден OPC-узел: {nodeid}')
+
+        value = node.get_value()
+
+        if type(value) is not bool:
+            raise RuntimeError(f'Неверный тип OPC-узла: {nodeid}')
+
+        return value
+
+
+    def write_karetka(self, name, value):
+        nodeid = f'ns=2;s=Application.UserInterface.{name}'
+        node = self._get_node(nodeid)
+
+        if node is None:
+            raise RuntimeError(f'Не найден OPC-узел: {nodeid}')
+
+        node.set_value(
+            ua.DataValue(
+                ua.Variant(value, ua.VariantType.Boolean)
+            )
+        )
+
     def _read_bool(self, nodeid, default=0):
         node = self._get_node(nodeid)
         if not node:
@@ -628,6 +660,7 @@ class OPCClient:
                     logger4.info(f"[OPC] Попытка подключения к | url={self.url}")
                     self.client = Client(self.url)
                     self.client.connect()
+                    self.nodes.clear()
                     self.connected = True
                     logger4.info(f"[OPC] успешно подключен к | url={self.url}")
                     print(f"[OPC] успешно подключен к | url={self.url}")
@@ -773,11 +806,19 @@ class OPCClient:
         while not self.stop_event.is_set():
             try:
                 if not self.is_connected():
+                    ready_trays.connection_lost()
                     time.sleep(0.5)
                     continue
 
                 with self.lock:
-                    
+
+                    # Синхронизация кареток с Regul
+                    try:
+                        ready_trays.sync_opc(self.read_karetka, self.write_karetka)
+                    except Exception:
+                        ready_trays.connection_lost()
+                        raise
+
                     # ---------- 1) READ: кнопки из OPC ----------
                     try:
                         btn_load = self._read_bool(BUTTON_LOAD, False)
@@ -1066,8 +1107,14 @@ class OPCClient:
                     # except Exception as e:
                     #     print(f"[OPC] push table states failed: {e}")
 
+            except TrayStateError as e:
+                ready_trays.connection_lost()
+                logger4.exception(f"[KARETKA] {e}")
+                trigger_emergency(f"Каретки: {e}")
             except Exception as e:
-                print(f"Critical error in update loop: {e}")
+                ready_trays.connection_lost()
+                logger4.exception(f"[OPC] Ошибка цикла обмена: {e}")
+                trigger_emergency(f"Ошибка OPC: {e}")
 
             time.sleep(0.5)
 
@@ -1766,47 +1813,17 @@ class Table:
                 Cell = 0
                 continue
 
-            # 5. Бронь в БД
-            stand_id = f"table_{self.number}"
-
-            record_id = SQLite.reserve_board_for_loge(
-                Order,
-                dm,
-                stand_id,
-                self.number,
-                target_loge
-            )
-
-            if record_id is None:
-                logger4.error(
-                    f"Стол {self.number}: плата DM={dm} не найдена/уже занята в БД — уводим в брак"
-                )
-
-                Tray_robot = 3
-                Cell3 += 1
-                Cell = Cell3
-                time.sleep(1)
-
-                if not self._send_robot_command(242):
-                    raise TableOperationFailed("Ошибка укладки в брак после ошибки брони")
-
-                Tray_robot = 0
-                Cell = 0
-                continue
 
             # 6. Укладка в ложемент
             if not self._send_robot_command(220, cell_num=target_loge):
-                SQLite.release_reserved_board(record_id)
                 raise TableOperationFailed(
                     f"Ошибка укладки в ложемент {target_loge} (22X)"
                 )
 
-            SQLite.mark_board_placed(record_id, self.number, target_loge)
-
             self._mark_loge_loaded(target_loge, dm)
 
             logger4.info(
-                f"Стол {self.number}: плата DM={dm} уложена на ложе {target_loge}, record_id={record_id}"
+                f"Стол {self.number}: плата DM={dm} уложена на ложе {target_loge}"
             )
 
             Tray_robot = 0
@@ -2117,6 +2134,58 @@ class Table:
 
         
 
+    def _unload_processed_board(self, loge, result):
+        """Выгрузка при уже захваченном роботе. Резерв до команды забора."""
+        global Tray_robot, Cell, Cell3
+        slot = None
+        pick_started = False
+        try:
+            if result == 2:
+                slot = ready_trays.wait_and_reserve_slot(EMERGENCY_STOP)
+                if slot is None:
+                    raise TableOperationFailed("Ожидание свободной каретки прервано")
+                Tray_robot = 2
+                Cell = slot['cell']
+                logger4.info(f"[KARETKA] Стол {self.number}: резерв {slot}")
+            elif result == 3:
+                Tray_robot = 3
+                Cell3 += 1
+                Cell = Cell3
+            else:
+                raise TableOperationFailed(f"Неизвестный результат: {result}")
+
+            time.sleep(1)  # Передать номер ячейки в Modbus
+            if EMERGENCY_STOP.is_set():
+                raise TableOperationFailed("Аварийный останов до забора")
+            pick_started = True
+            if not self._send_robot_command(230, cell_num=loge):
+                raise TableOperationFailed(f"Ошибка забора с ложемента {loge}")
+
+            if slot is not None:
+                ready_trays.check_before_placement(slot)
+                if not self._send_robot_command(241):
+                    raise TableOperationFailed("Ошибка укладки в каретку (241)")
+                ready_trays.confirm_placement(slot)
+                slot = None
+            else:
+                if not self._send_robot_command(242):
+                    raise TableOperationFailed("Ошибка укладки в брак (242)")
+            self._mark_loge_empty(loge)
+        except Exception as exc:
+            if slot is not None:
+                try:
+                    if pick_started:
+                        ready_trays.placement_failed(slot, str(exc))
+                    else:
+                        ready_trays.cancel_before_pick(slot)
+                except Exception:
+                    logger4.exception("[KARETKA] Ошибка обработки резерва")
+            trigger_emergency(f"Стол {self.number}: ошибка выгрузки: {exc}")
+            raise
+        finally:
+            Tray_robot = 0
+            Cell = 0
+
     def unload_finished_loge(self, loge: int):
         """
         Выгрузить готовую плату с ложемента.
@@ -2152,39 +2221,8 @@ class Table:
             time.sleep(1)
 
 
-        #Дубровин добавил сброс счетчика успешных плат cell2 при достижении 8 22_10_2026
         try:
-            if result == 2:
-                Cell2 += 1
-                if Cell2 == 9:
-                    Cell2 = 1
-                Cell = Cell2
-                Tray_robot = 2
-            else:
-                Cell3 += 1
-                Cell = Cell3
-                Tray_robot = 3
-
-            logger4.warning(
-                f"[MAIN] СТОЛ {self.number}: робот захвачен, выгрузка ложе={loge}, "
-                f"result={result}, Tray_robot={Tray_robot}, Cell={Cell}"
-            )
-
-            time.sleep(1)
-
-            if not self._send_robot_command(230, cell_num=loge):
-                raise TableOperationFailed(f"Ошибка забора платы с ложемента {loge}")
-
-            if result == 2:
-                if not self._send_robot_command(241):
-                    raise TableOperationFailed("Ошибка укладки в тару успеха 241")
-            else:
-                if not self._send_robot_command(242):
-                    raise TableOperationFailed("Ошибка укладки в тару брака 242")
-
-            Tray_robot = 0
-            Cell = 0
-            self._mark_loge_empty(loge)
+            self._unload_processed_board(loge, result)
 
         finally:
             Tray_robot = 0
@@ -2509,39 +2547,8 @@ class Table:
                             )
                             raise RuntimeError(f"Не найден исход прошивки для ложемента {current_loge}")
 
-                        Tray_robot = tr  # 2 или 3
                         self.pause_mode()
-                        
-                        #Дубровин добавил сброс счетчика успешных плат cell2 при достижении 8 22_10_2026
-                        if tr == 2:
-                            Cell2 += 1
-                            if Cell2 == 9:
-                                Cell2 = 1
-                            Cell = Cell2
-                        elif tr == 3:
-                            Cell3 += 1
-                            Cell = Cell3
-                        else:
-                            # на всякий случай
-                            raise RuntimeError(f"Неожиданный номер трея для укладки: {tr}")
-
-                        time.sleep(1)  # дать Modbus прочитать
-                        # снять обработанную
-                        if not self._send_robot_command(230, cell_num=current_loge):
-                            raise TableOperationFailed(f"Ошибка забора с ложемента {current_loge}")
-                        logger4.info(f"[MAIN] СТОЛ {self.number} Забираем обработанную плату с ложемента {current_loge}")
-                        if tr == 2:
-                            if not self._send_robot_command(241): 
-                                raise TableOperationFailed("Ошибка укладки в тару")
-                            logger4.info(f"[MAIN] СТОЛ {self.number} Укладываем плату в тару с упешно прошитыми платами (с ложе {current_loge})")
-                            Cell=0 # чистим CEll модбаса
-                        else:
-                            if not self._send_robot_command(242):
-                                raise TableOperationFailed("Ошибка укладки в тару")
-                            logger4.info(f"[MAIN] СТОЛ {self.number} Укладываем плату в тару брака (с ложе {current_loge})")
-                            Cell=0 # чистим CEll модбаса
-                        tr = 0
-                        self._mark_loge_empty(current_loge) # отметка сотсояния ложемента
+                        self._unload_processed_board(current_loge, tr)
                         self._log_loge_states(f"AFTER EMPTY loge={current_loge}")
                         
                         # Брать плату только если она есть иначе досушка
@@ -2661,50 +2668,13 @@ class Table:
                                 logger4.info(f"[MAIN] СТОЛ {self.number} ждёт робота (операции на ложе {current_loge})")
                                 time.sleep(1)
                             try:
-                                # 1) Снять обработанную плату с current_loge
-                                if not self._send_robot_command(230, cell_num=current_loge):
-                                    raise TableOperationFailed(f"Ошибка забора с ложемента {current_loge} (23X/230)")
-
-                                logger4.info(f"[MAIN] СТОЛ {self.number} сняли плату с ложемента {current_loge}")
-                                self.pause_mode()
-                                # 2) Получить итог прошивки АТОМАРНО для этого ложемента
+                                # Результат и резерв каретки определяем ДО забора платы.
                                 tr = self._consume_loge_outcome(current_loge)
                                 if tr is None:
-                                    # страховка: если по какой-то причине исхода нет — считаем брак
                                     tr = 3
-                                    logger4.warning(
-                                        f"[MAIN] СТОЛ {self.number}: нет исхода прошивки для ложемента {current_loge}; "
-                                        f"помечаем как БРАК (242)."
-                                    )
+                                    logger4.warning(f"[MAIN] Стол {self.number}: нет результата, брак (242)")
                                 self.pause_mode()
-                                # 3) Разложить по лоткам (успех -> 241, брак -> 242) и корректно проставить Cell
-                                
-                                #Дубровин добавил сброс счетчика успешных плат cell2 при достижении 8 22_10_2026
-                                Tray_robot = tr  # 2 или 3
-                                if tr == 2:
-                                    Cell2 += 1
-                                    if Cell2 == 9:
-                                        Cell2 = 1
-                                    Cell = Cell2
-                                    time.sleep(1)  # дать Modbus прочитать
-                                    if not self._send_robot_command(241):
-                                        raise TableOperationFailed("Ошибка укладки в тару успеха (241)")
-                                    logger4.info(f"[MAIN] СТОЛ {self.number} уложили плату в тару успеха (с ложе {current_loge})")
-                                elif tr == 3:
-                                    Cell3 += 1
-                                    Cell = Cell3
-                                    time.sleep(1)  # дать Modbus прочитать
-                                    if not self._send_robot_command(242):
-                                        raise TableOperationFailed("Ошибка укладки в тару брака (242)")
-                                    logger4.info(f"[MAIN] СТОЛ {self.number} уложили плату в тару брака (с ложе {current_loge})")
-                                else:
-                                    raise RuntimeError(f"Неожиданный номер трея для укладки: {tr}")
-
-                                # очистка отображаемых ячеек после укладки
-                                Tray_robot = 0
-                                Cell = 0
-                                tr = 0
-                                self._mark_loge_empty(current_loge) # отметка остсояния ложа
+                                self._unload_processed_board(current_loge, tr)
                                 self._log_loge_states(f"AFTER EMPTY loge={current_loge}")
                                 self.pause_mode()
 

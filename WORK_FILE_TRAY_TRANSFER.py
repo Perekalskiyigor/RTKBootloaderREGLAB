@@ -21,7 +21,7 @@ from ReadyTrays import ReadyTrays, TrayStateError
 # Сохраняем имена счётчиков и адреса оборудования из рабочего файла.
 NEW_BOARD_CELL_LIMIT = 61
 READY_BOARD_CELL_LIMIT = 4
-ROBOT_TIMEOUT = 7200  # Таймаут команды как в _send_robot_command исходника.
+ROBOT_TIMEOUT = 30000  # Таймаут команды как в _send_robot_command исходника.
 OPC_URL = "opc.tcp://192.168.1.3:48010"
 MODBUS_ADDRESS = ("192.168.1.100", 502)
 

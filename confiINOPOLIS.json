@@ -97,7 +97,7 @@
       "node_id_in": "ns=2;s=Application.INO.OPC_Carriage1_Status",
       "node_id_out": "ns=2;s=OPC UA Client.Tags.Carriage_1.Status",
       "type": "INT",
-      "access": "r/w",
+      "access": "r",
       "comment": "Статус разгрузки каретки №1 (0 - ожидание, 100 - занята роботом, 200 - разгружена)"
     },
     {
@@ -145,7 +145,7 @@
       "node_id_in": "ns=2;s=Application.INO.OPC_Carriage2_Status",
       "node_id_out": "ns=2;s=OPC UA Client.Tags.Carriage_2.Status",
       "type": "INT",
-      "access": "r/w",
+      "access": "r",
       "comment": "Статус разгрузки каретки №2 (0 - ожидание, 100 - занята роботом, 200 - разгружена)"
     }
   ]
