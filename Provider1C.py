@@ -78,26 +78,28 @@ def fetch_data(order):
 
         order_id = data.get('order')
         components = data.get('components', {})
-        components_str = json.dumps(components, ensure_ascii=False)
         products = data.get('products', {})
+
         firmware = products.get('firmware', '')
         board_name = products.get('product', None)
-        batch = products.get('batch', {})
+        product_name = products.get('product_name', None)
+
+        batch = products.get('batch', [])
         count = products.get('count', 0)
         version = products.get('version', None)
         marking_templates = products.get('marking_templates', [])
-        marking_templates_str = json.dumps(marking_templates, ensure_ascii=False)
 
         result = {
             'order_id': order_id,
-            'components': components_str,
+            'components': components,
             'products': {
                 'firmware': firmware,
                 'board_name': board_name,
+                'product_name': product_name,
                 'batch': batch,
                 'count': count,
                 'version': version,
-                'marking_templates': marking_templates_str
+                'marking_templates': marking_templates
             }
         }
         logger4.info(f"[Provider1C] Подгрузили в словарь от 1с {result}")

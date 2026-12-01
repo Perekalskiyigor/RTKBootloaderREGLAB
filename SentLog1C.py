@@ -188,7 +188,6 @@ def send_success_log(board_dict):
             "product_name": board_dict.get("product_name"),
             "product": board_dict.get("product"),
 
-            "components": board_dict["components"],
             "marking_templates": board_dict["marking_templates"],
 
             "good": [
@@ -303,7 +302,6 @@ def send_unsuccess_log(board_dict):
             "product_name": board_dict.get("product_name"),
             "product": board_dict.get("product"),
 
-            "components": board_dict["components"],
             "marking_templates": board_dict["marking_templates"],
 
             "good": [],
@@ -405,8 +403,6 @@ marking_templates = [
     }
 ]
 
-
-
 board_dict_success = {
     "rtk_id": "RTK_R050_BoardsIO_2",
     "order": "ЗНП-58933.1.1",
@@ -416,7 +412,6 @@ board_dict_success = {
     "product_name": "Модуль дискретного вывода 24 В DC, 0,5 А, 16 каналов, общая Г/И",
     "product": "R050 DO 16 012-000-ABA",
 
-    "components": components,
     "marking_templates": marking_templates,
 
     "good": [
@@ -436,11 +431,46 @@ board_dict_success = {
                 "firmware_finished_time": now,
                 "board_output_time": now
             }
+        },
+        {
+            "module": {
+                "number": "V01559163",
+                "number8": "26064687",
+                "number15": "089391126064687"
+            },
+            "board": {
+                "number": "Z01795732T"
+            },
+            "operator": "i.perekalskii",
+            "error": 0,
+            "timestamps": {
+                "dm_code_time": now,
+                "firmware_finished_time": now,
+                "board_output_time": now
+            }
+        },
+        {
+            "module": {
+                "number": "V01559161",
+                "number8": "26064688",
+                "number15": "089391126064688"
+            },
+            "board": {
+                "number": "Z01795780T"
+            },
+            "operator": "i.perekalskii",
+            "error": 0,
+            "timestamps": {
+                "dm_code_time": now,
+                "firmware_finished_time": now,
+                "board_output_time": now
+            }
         }
     ],
 
     "bad": []
 }
+
 # Вызов
 # response = send_success_log(board_dict_success)
 # print("Ответ сервера:", response)
@@ -454,21 +484,22 @@ board_dict_fail = {
     "product_name": "Модуль дискретного вывода 24 В DC, 0,5 А, 16 каналов, общая Г/И",
     "product": "R050 DO 16 012-000-ABA",
 
-    "components": components,
     "marking_templates": marking_templates,
 
     "good": [],
 
     "bad": [
         {
+            "module": {
+                "number": "V01559161",
+                "number8": "26064688",
+                "number15": "089391126064688"
+            },
             "board": {
-                "number": "Z01795732T"
+                "number": "Z01795780T"
             },
             "operator": "i.perekalskii",
             "error": 2,
-
-            "full_log_path": r"C:\nails_table_v4\hub\nails_table_hub\resources\outputs\reports\nt_cmpp_rtk_2\ЗНП_29961_1_1\log_R050_DO_16_012_000_ABA_U00082801B_N1_1.txt",
-
             "timestamps": {
                 "dm_code_time": now,
                 "firmware_finished_time": now,
@@ -477,7 +508,6 @@ board_dict_fail = {
         }
     ]
 }
-
 
 
 
@@ -491,8 +521,8 @@ if __name__ == "__main__":
     # print("Ответ сервера:", response)
 
     # Вызов
-    #response = send_unsuccess_log(board_dict_fail)
-    response = send_success_log(board_dict_success)
+    response = send_unsuccess_log(board_dict_fail)
+    #response = send_success_log(board_dict_success)
     print("Ответ сервера:", response)
 
 
