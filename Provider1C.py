@@ -169,11 +169,14 @@ def fetch_data(order):
         raise
 
 
-
+# db_connection = SQLite.DatabaseConnection()
+# getOrders()
+# dict = fetch_data("ЗНП-58739.1.1")
+# print(dict)
 
 """
 # dict = fetch_data("ЗНП-5972.1.1")
-# db_connection = SQLite.DatabaseConnection()
+
 # db_connection.get_order_insert_orders_frm1C(dict)
 
 # """ 

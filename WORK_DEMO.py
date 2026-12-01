@@ -294,31 +294,31 @@ logging.basicConfig(
 )
 
 # Логгер 1
-logger1 = logging.getLogger('LoggerTable1')
-fh1 = logging.FileHandler('LoggerTable1.txt', encoding='utf-8')
+logger1 = logging.getLogger('Work_DEMO_LoggerTable1')
+fh1 = logging.FileHandler('Work_DEMO_LoggerTable1.txt', encoding='utf-8')
 formatter1 = logging.Formatter('%(asctime)s - %(levelname)s - %(message)s')
 fh1.setFormatter(formatter1)
 logger1.addHandler(fh1)
 logger1.setLevel(logging.INFO)
 
 # Логгер 2
-logger2 = logging.getLogger('LoggerTable2')
-fh2 = logging.FileHandler('LoggerTable2.txt', encoding='utf-8')
+logger2 = logging.getLogger('Work_DEMO_LoggerTable2')
+fh2 = logging.FileHandler('Work_DEMO_LoggerTable2.txt', encoding='utf-8')
 formatter2 = logging.Formatter('%(asctime)s - %(levelname)s - %(message)s')
 fh2.setFormatter(formatter2)
 logger2.addHandler(fh2)
 logger2.setLevel(logging.DEBUG)
 
 # Логгер 3
-logger3 = logging.getLogger('LoggerTable3')
-fh3 = logging.FileHandler('LoggerTable3.txt', encoding='utf-8')
+logger3 = logging.getLogger('Work_DEMO_LoggerTable3')
+fh3 = logging.FileHandler('Work_DEMO_LoggerTable3.txt', encoding='utf-8')
 formatter3 = logging.Formatter('%(asctime)s - %(levelname)s - %(message)s')
 fh3.setFormatter(formatter3)
 logger3.addHandler(fh3)
 logger3.setLevel(logging.DEBUG)
 
 # Логгер 4
-logger4 = logging.getLogger('LoggerMAIN')
+logger4 = logging.getLogger('Work_DEMO_LoggerMAIN')
 fh4 = logging.FileHandler('LoggerMAIN.txt', encoding='utf-8')
 formatter4 = logging.Formatter('%(asctime)s - %(levelname)s - %(message)s')
 fh4.setFormatter(formatter4)
@@ -2141,7 +2141,13 @@ class Table:
         pick_started = False
         try:
             if result == 2:
+                logger4.info(
+                    f"[KARETKA] Стол {self.number}: ожидание свободной каретки"
+                )
                 slot = ready_trays.wait_and_reserve_slot(EMERGENCY_STOP)
+                logger4.info(
+                    f"[KARETKA] Стол {self.number}: получен резерв {slot}"
+                )
                 if slot is None:
                     raise TableOperationFailed("Ожидание свободной каретки прервано")
                 Tray_robot = 2
@@ -2534,7 +2540,9 @@ class Table:
                     try:
                         print(f" В стол {self.number}")
                         # стало: взять и обнулить исход ровно для того ложемента, с которого снимаем
+                        logger4.info(f"[DEBUG] Стол {self.number}: читаем результат")
                         tr = self._consume_loge_outcome(current_loge)
+                        logger4.info(f"[DEBUG] Стол {self.number}: результат={tr}")
 
                         if tr is None:
                             # страховка: исход не найден — можно:
@@ -2547,7 +2555,10 @@ class Table:
                             )
                             raise RuntimeError(f"Не найден исход прошивки для ложемента {current_loge}")
 
+                        logger4.info(f"[DEBUG] Стол {self.number}: вход в pause_mode")
                         self.pause_mode()
+                        logger4.info(f"[DEBUG] Стол {self.number}: выход из pause_mode")
+                        logger4.info(f"[DEBUG] Стол {self.number}: начало выгрузки")
                         self._unload_processed_board(current_loge, tr)
                         self._log_loge_states(f"AFTER EMPTY loge={current_loge}")
                         

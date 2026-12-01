@@ -378,171 +378,137 @@ def send_unsuccess_log(board_dict):
 
 
 
-now = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S.%f")
+# now = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S.%f")
 
-components = {
-    "3.183.032": "Защелка V2 на din-рейку корпуса модуля IO R050",
-    "3.220.168": "Коробка из картона для модуля ввода/вывода R050",
-    "3.183.034": "Левая половина V2 корпуса модуля IO R050",
-    "2.180.609": "Световод V2 корпуса модуля IO R050 в сборе",
-    "2.180.608": "Правая половина V2 корпуса модуля IO R050 в сборе",
-    "2.180.548": "Клеммная колодка R050 18 контактов (Terminal block R050 18-pin)",
-    "2.143.266": "Плата PLC050_DO16_012_V1A_УЭД"
-}
+# components = {
+#     "3.183.032": "Защелка V2 на din-рейку корпуса модуля IO R050",
+#     "3.220.168": "Коробка из картона для модуля ввода/вывода R050",
+#     "3.183.034": "Левая половина V2 корпуса модуля IO R050",
+#     "2.180.609": "Световод V2 корпуса модуля IO R050 в сборе",
+#     "2.180.608": "Правая половина V2 корпуса модуля IO R050 в сборе",
+#     "2.180.548": "Клеммная колодка R050 18 контактов (Terminal block R050 18-pin)",
+#     "2.143.266": "Плата PLC050_DO16_012_V1A_УЭД"
+# }
 
-marking_templates = [
-    {
-        "type": "left",
-        "type_RU": "Левая боковая сторона",
-        "path": r"\\Whiskey-service\erp\20261125\R050 IO (ABA_РТК)_типовой файл маркировки_LEFT.le"
-    },
-    {
-        "type": "front",
-        "type_RU": "Передняя сторона",
-        "path": r"\\Whiskey-service\erp\20261125\R050 IO (ABA_РТК)_типовой файл маркировки_FRONT.le"
-    }
-]
+# marking_templates = [
+#     {
+#         "type": "left",
+#         "type_RU": "Левая боковая сторона",
+#         "path": r"\\Whiskey-service\erp\20261125\R050 IO (ABA_РТК)_типовой файл маркировки_LEFT.le"
+#     },
+#     {
+#         "type": "front",
+#         "type_RU": "Передняя сторона",
+#         "path": r"\\Whiskey-service\erp\20261125\R050 IO (ABA_РТК)_типовой файл маркировки_FRONT.le"
+#     }
+# ]
 
-board_dict_success = {
-    "rtk_id": "RTK_R050_BoardsIO_2",
-    "order": "ЗНП-58933.1.1",
-    "version": "1.0.15.6",
-    "message_type": "firmware_log",
+# board_dict_success = {
+#     "rtk_id": "RTK_R050_BoardsIO_2",
+#     "order": "ЗНП-58933.1.1",
+#     "version": "1.0.15.6",
+#     "message_type": "firmware_log",
 
-    "product_name": "Модуль дискретного вывода 24 В DC, 0,5 А, 16 каналов, общая Г/И",
-    "product": "R050 DO 16 012-000-ABA",
+#     "product_name": "Модуль дискретного вывода 24 В DC, 0,5 А, 16 каналов, общая Г/И",
+#     "product": "R050 DO 16 012-000-ABA",
 
-    "marking_templates": marking_templates,
+#     "marking_templates": marking_templates,
 
-    "good": [
-        {
-            "module": {
-                "number": "V01559162",
-                "number8": "26064686",
-                "number15": "089391126064686"
-            },
-            "board": {
-                "number": "Z01795726T"
-            },
-            "operator": "i.perekalskii",
-            "error": 0,
-            "timestamps": {
-                "dm_code_time": now,
-                "firmware_finished_time": now,
-                "board_output_time": now
-            }
-        },
-        {
-            "module": {
-                "number": "V01559163",
-                "number8": "26064687",
-                "number15": "089391126064687"
-            },
-            "board": {
-                "number": "Z01795732T"
-            },
-            "operator": "i.perekalskii",
-            "error": 0,
-            "timestamps": {
-                "dm_code_time": now,
-                "firmware_finished_time": now,
-                "board_output_time": now
-            }
-        },
-        {
-            "module": {
-                "number": "V01559161",
-                "number8": "26064688",
-                "number15": "089391126064688"
-            },
-            "board": {
-                "number": "Z01795780T"
-            },
-            "operator": "i.perekalskii",
-            "error": 0,
-            "timestamps": {
-                "dm_code_time": now,
-                "firmware_finished_time": now,
-                "board_output_time": now
-            }
-        }
-    ],
+#     "good": [
+#         {
+#             "module": {
+#                 "number": "V01559162",
+#                 "number8": "26064686",
+#                 "number15": "089391126064686"
+#             },
+#             "board": {
+#                 "number": "Z01795726T"
+#             },
+#             "operator": "i.perekalskii",
+#             "error": 0,
+#             "timestamps": {
+#                 "dm_code_time": now,
+#                 "firmware_finished_time": now,
+#                 "board_output_time": now
+#             }
+#         }
+#     ],
 
-    "bad": []
-}
+#     "bad": []
+# }
 
-# Вызов
-# response = send_success_log(board_dict_success)
-# print("Ответ сервера:", response)
+# # Вызов
+# # response = send_success_log(board_dict_success)
+# # print("Ответ сервера:", response)
 
-board_dict_fail = {
-    "rtk_id": "RTK_R050_BoardsIO_2",
-    "order": "ЗНП-58933.1.1",
-    "version": "1.0.15.6",
-    "message_type": "firmware_log",
+# board_dict_fail = {
+#     "rtk_id": "RTK_R050_BoardsIO_2",
+#     "order": "ЗНП-58933.1.1",
+#     "version": "1.0.15.6",
+#     "message_type": "firmware_log",
 
-    "product_name": "Модуль дискретного вывода 24 В DC, 0,5 А, 16 каналов, общая Г/И",
-    "product": "R050 DO 16 012-000-ABA",
+#     "product_name": "Модуль дискретного вывода 24 В DC, 0,5 А, 16 каналов, общая Г/И",
+#     "product": "R050 DO 16 012-000-ABA",
 
-    "marking_templates": marking_templates,
+#     "marking_templates": marking_templates,
 
-    "good": [],
+#     "good": [],
 
-    "bad": [
-        {
-            "module": {
-                "number": "V01559161",
-                "number8": "26064688",
-                "number15": "089391126064688"
-            },
-            "board": {
-                "number": "Z01795780T"
-            },
-            "operator": "i.perekalskii",
-            "error": 2,
-            "timestamps": {
-                "dm_code_time": now,
-                "firmware_finished_time": now,
-                "board_output_time": now
-            }
-        }
-    ]
-}
+#     "bad": [
+#         {
+#             "module": {
+#                 "number": "V01559161",
+#                 "number8": "26064688",
+#                 "number15": "089391126064688"
+#             },
+#             "board": {
+#                 "number": "Z01795780T"
+#             },
+#             "operator": "i.perekalskii",
+#             "error": 2,
+#             "timestamps": {
+#                 "dm_code_time": now,
+#                 "firmware_finished_time": now,
+#                 "board_output_time": now
+#             }
+#         }
+#     ]
+# }
 
 
 
 
-if __name__ == "__main__":
+# if __name__ == "__main__":
     
-    # response = send_success_log(board_dict_fail)
-    # print("Ответ сервера:", response)
+#     # response = send_success_log(board_dict_fail)
+#     # print("Ответ сервера:", response)
 
-    # response = send_unsuccess_log(board_dict_fail)
-    # print("Ответ сервера:", response)
+#     # response = send_unsuccess_log(board_dict_fail)
+#     # print("Ответ сервера:", response)
 
-    # Вызов
-    response = send_unsuccess_log(board_dict_fail)
-    #response = send_success_log(board_dict_success)
-    print("Ответ сервера:", response)
-
-
-#     source_path = board_dict_fail["bad"][0]["full_log_path"]
-
-#     print("Исходный файл:", source_path)
-
-#     result = copy_log_to_whiskey(source_path)
-
-#     if result:
-#         print("КОПИРОВАНИЕ УСПЕШНО")
-#         print("Сетевой путь:", result)
-#         print("Файл существует:", Path(result).is_file())
-#     else:
-#         print("ОШИБКА КОПИРОВАНИЯ")
-#         print("Смотри API1C.log")
+#     # Вызов
+#     response = send_unsuccess_log(board_dict_fail)
+#     #response = send_success_log(board_dict_success)
+#     print("Ответ сервера:", response)
 
 
+# #     source_path = board_dict_fail["bad"][0]["full_log_path"]
 
-# response = send_unsuccess_log(board_dict_fail)
+# #     print("Исходный файл:", source_path)
 
-# print("\nОТВЕТ 1С:")
-# print(response)
+# #     result = copy_log_to_whiskey(source_path)
+
+# #     if result:
+# #         print("КОПИРОВАНИЕ УСПЕШНО")
+# #         print("Сетевой путь:", result)
+# #         print("Файл существует:", Path(result).is_file())
+# #     else:
+# #         print("ОШИБКА КОПИРОВАНИЯ")
+# #         print("Смотри API1C.log")
+
+
+
+# # response = send_unsuccess_log(board_dict_fail)
+
+# # print("\nОТВЕТ 1С:")
+# # print(response)
