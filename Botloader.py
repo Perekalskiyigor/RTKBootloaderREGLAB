@@ -74,6 +74,13 @@ class FirmwareLoader:
                 return 404, None
             #  получаем для него данные из бд для прошивки
             data = self.db_connection.recievedata(record_id)
+
+            if data is None:
+                logger4.error(
+                    f"[Botloader] Не удалось получить данные | "
+                    f"record_id={record_id}"
+                )
+                return 404, None
             # Если данные были получены, напечатаем их
             if data:
                  logger4.warning(f"[Botloader] Получены и успешно извлечены данные по прошивке для записи {record_id} data = {data}")
@@ -139,12 +146,20 @@ class FirmwareLoader:
 
         # Отправляем лог в 1С
         try:
-            self.send_log_to_1c_safe(data, resultTest, user)
-
-            logger4.info(
-                f"[Botloader] Лог в 1С отправлен/обработан | "
-                f"record_id={record_id}"
+            log_sent = self.send_log_to_1c_safe(
+                data, resultTest, user
             )
+
+            if log_sent:
+                logger4.info(
+                    f"[Botloader] Лог в 1С успешно отправлен | "
+                    f"record_id={record_id}"
+                )
+            else:
+                logger4.error(
+                    f"[Botloader] Лог в 1С не отправлен | "
+                    f"record_id={record_id}"
+                )
 
         except Exception as e:
             logger4.exception(
@@ -254,7 +269,11 @@ class FirmwareLoader:
             test_result_raw = resultTest.get("test_result", None)
             is_success = str(test_result_raw).strip() == "1" or test_result_raw is True
 
-            serial_number = resultTest.get("data_matrix", "")
+            serial_number = (
+                resultTest.get("data_matrix")
+                or data.get("data_matrix")
+                or ""
+            )
             log_path = resultTest.get("log_path") or ""
 
             logger4.info(
@@ -271,7 +290,7 @@ class FirmwareLoader:
                     "tray_number": "123455"
                 },
                 "operator": user,
-                "log_path": log_path,
+                "full_log_path": log_path,
                 "timestamps": {
                     "dm_code_time": now,
                     "firmware_finished_time": now,
@@ -281,9 +300,15 @@ class FirmwareLoader:
 
             common_payload = {
                 "rtk_id": "RTK_R050_BoardsIO_1",
-                "order": data.get('order_name'),
-                "version": data.get('fw_version'),
+                "order": data.get("order_name"),
+                "version": data.get("fw_version"),
                 "message_type": "firmware_log",
+
+                "product_name": data["product_name"],
+                "product": data["product"],
+
+                "components": data["components"],
+                "marking_templates": data["marking_templates"]
             }
 
             if is_success:
@@ -292,12 +317,22 @@ class FirmwareLoader:
                     "good": [
                         {
                             **board_info,
+                            "module": {
+                                "number": data.get("serial_number_9"),
+                                "number8": data.get("serial_number_8"),
+                                "number15": data.get("serial_number_15")
+                            },
                             "error": 0
                         }
                     ],
                     "bad": []
                 }
-                logger4.info(f"[Botloader][1С] Отправка успешного firmware_log в 1С | payload={payload}")
+
+                logger4.info(
+                    f"[Botloader][1С] Отправка успешного "
+                    f"firmware_log в 1С | payload={payload}"
+                )
+
                 response = SentLog1C.send_success_log(payload)
             else:
                 payload = {
@@ -312,6 +347,11 @@ class FirmwareLoader:
                 }
                 logger4.info(f"[Botloader][1С] Отправка не успешного firmware_log в 1С | payload={payload}")
                 response = SentLog1C.send_unsuccess_log(payload)
+            if response is None:
+                logger4.error(
+                    "[Botloader][1С] Не удалось отправить лог в 1С"
+                )
+                return False
 
             logger4.info(f"[Botloader][1С] Ответ сервера 1С: {response} Лог успешно отправлен в 1С")
             print(f"[Botloader][1С] Ответ сервера 1С: {response}")

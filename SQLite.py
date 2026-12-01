@@ -5,6 +5,7 @@ import logging
 from datetime import datetime
 import logging
 import time
+import json
 
 logger4 = logging.getLogger('LoggerMAIN')
 logger4.info('[SQLite] Запущен модуль провайдера')
@@ -722,12 +723,18 @@ class DatabaseConnection:
         """ Запрос информации по заказам и вставка данных в таблицы Orders и order_details """
         logger4.info('[SQLite] get_order_insert_orders_frm1C вызван')
         
-        order_id = dictResult.get('order_id')
+        order_id = dictResult.get('order') or dictResult.get('order_id')
+
         components = dictResult.get('components', {})
         products = dictResult.get('products', {})
+
         firmware = products.get('firmware', '')
-        board_name = products.get('board_name', None)
-        batch = products.get('batch', {})
+
+        board_name = products.get('product') or products.get('board_name')
+
+        product_name = products.get('product_name')
+
+        batch = products.get('batch', [])
         count = products.get('count', 0)
         version = products.get('version', None)
         marking_templates = products.get('marking_templates', [])
@@ -757,10 +764,32 @@ class DatabaseConnection:
                 f'order_id={order_id}, module={board_name}'
             )
             self.cursor.execute('''
-                INSERT INTO Orders (time_added, order_number, module, Nomenclature, Value, VersionLoadFile, fw_version, marking_templates)
-                VALUES (datetime('now', '+5 hours'), ?, ?, ?, ?, ?, ?, ?)
-            ''', (order_id, board_name, components, count, firmware, version, marking_templates))
-            self.conn.commit()
+                INSERT INTO Orders (
+                    time_added,
+                    order_number,
+                    module,
+                    Nomenclature,
+                    Value,
+                    VersionLoadFile,
+                    fw_version,
+                    marking_templates,
+                    product_name
+                )
+                VALUES (
+                    datetime('now', '+5 hours'),
+                    ?, ?, ?, ?, ?, ?, ?, ?
+                )
+            ''', (
+                order_id,
+                board_name,
+                json.dumps(components, ensure_ascii=False),
+                count,
+                firmware,
+                version,
+                json.dumps(marking_templates, ensure_ascii=False),
+                product_name
+            ))  
+            
 
             # Получение ID вставленного заказа
             self.cursor.execute('SELECT last_insert_rowid()')
@@ -784,7 +813,7 @@ class DatabaseConnection:
                     INSERT INTO order_details (order_id, serial_number, serial_number_8, serial_number_15)
                     VALUES (?, ?, ?, ?)
                 ''', (inserted_order_id, serial, serial_8, serial_15))
-                self.conn.commit()
+            self.conn.commit()
 
             logger4.info(
                 f'[SQLite] get_order_insert_orders_frm1C успешно завершен | '
@@ -793,7 +822,7 @@ class DatabaseConnection:
             )
             print("Заказ и его детали успешно вставлены.")
 
-        except sqlite3.Error as e:
+        except (sqlite3.Error, ValueError, TypeError) as e:
             logger4.exception(
                 f'[SQLite] Ошибка SQLite get_order_insert_orders_frm1C | '
                 f'order_id={order_id}, error={e}'
@@ -808,7 +837,7 @@ class DatabaseConnection:
             f'[SQLite] recievedata вызван | record_id={id}'
         )
         query = """
-            SELECT 
+            SELECT
                 S.id,
                 S.stand_id,
                 O.module AS module_type,
@@ -819,7 +848,10 @@ class DatabaseConnection:
                 S.fw_type,
                 O.VersionLoadFile AS fw_path,
                 O.order_number AS order_name,
-                O.fw_version
+                O.fw_version,
+                O.Nomenclature AS components,
+                O.marking_templates,
+                O.product_name
             FROM order_details AS S
             JOIN Orders AS O ON O.id = S.order_id
             WHERE S.id = ?
@@ -841,8 +873,31 @@ class DatabaseConnection:
                 )
                 return None
 
-            (order_id, stand_id, module_type, data_matrix, serial_number_8, serial_number_9, serial_number_15,
-            fw_type, fw_path, order_name, fw_version) = result
+            (
+                order_id,
+                stand_id,
+                module_type,
+                data_matrix,
+                serial_number_8,
+                serial_number_9,
+                serial_number_15,
+                fw_type,
+                fw_path,
+                order_name,
+                fw_version,
+                components,
+                marking_templates,
+                product_name
+            ) = result
+
+            components = json.loads(components or "{}")
+            marking_templates = json.loads(marking_templates or "[]")
+
+            if not isinstance(components, dict):
+                raise ValueError("components должен быть словарём")
+
+            if not isinstance(marking_templates, list):
+                raise ValueError("marking_templates должен быть списком")
 
             logger4.info(
                 f'[SQLite] Данные успешно получены recievedata запись найдена | '
@@ -862,14 +917,19 @@ class DatabaseConnection:
                 'data_matrix': data_matrix,
                 'serial_number_8': serial_number_8,
                 'serial_number_9': serial_number_9,
-                'serial_number_15': serial_number_15,               
+                'serial_number_15': serial_number_15,
                 'fw_type': fw_type,
                 'fw_path': fw_path,
                 'order_name': order_name,
-                'fw_version': fw_version
+                'fw_version': fw_version,
+                'components': components,
+                'marking_templates': marking_templates,
+
+                'product': module_type,
+                'product_name': product_name
             }
 
-        except sqlite3.Error as e:
+        except (sqlite3.Error, ValueError, TypeError) as e:
             logger4.exception(
                 f'[SQLite] SQLite ошибка recievedata | '
                 f'record_id={id}, error={e}'
@@ -1037,7 +1097,7 @@ def insert_log(description: str, user: str, status: int = 0):
         )
 
         conn.commit()
-    except sqlite3.Error as e:
+    except (sqlite3.Error, ValueError, TypeError) as e:
         print("Ошибка при работе с БД:", e)
     finally:
         if conn:
@@ -1299,7 +1359,7 @@ def insert_log_for1C(description: str, user: str, status: int = 0):
         )
 
         conn.commit()
-    except sqlite3.Error as e:
+    except (sqlite3.Error, ValueError, TypeError) as e:
         print("Ошибка при работе с БД:", e)
     finally:
         if conn:

@@ -180,28 +180,38 @@ def send_success_log(board_dict):
     board_output_time = ts.get("board_output_time", now)
 
     payload = {
-        "rtk_id": id_rtk,
-        "order": board_dict["order"],
-        "version": board_dict["version"],
-        "message_type": board_dict.get("message_type"),  # если нужно — раскомментировать
-        "good": [
-            {
-                "board": {
-                    "number": good_item["board"]["number"],
-                    # tray_number можем брать, если он есть
-                    "tray_number": good_item["board"].get("tray_number")
-                },
-                "operator": good_item["operator"],
-                "error": good_item.get("error", 0),
-                "timestamps":ts,
-                "full_log_path": "",
-                "dm_code_time": dm_code_time,
-                "firmware_finished_time": firmware_finished_time,
-                "board_output_time": board_output_time
-            }
-        ],
-        "bad": []
-    }
+            "rtk_id": id_rtk,
+            "order": board_dict["order"],
+            "version": board_dict["version"],
+            "message_type": board_dict.get("message_type"),
+
+            "product_name": board_dict.get("product_name"),
+            "product": board_dict.get("product"),
+
+            "components": board_dict["components"],
+            "marking_templates": board_dict["marking_templates"],
+
+            "good": [
+                {
+                    "module": {
+                        "number": good_item["module"]["number"],
+                        "number8": good_item["module"]["number8"],
+                        "number15": good_item["module"]["number15"]
+                    },
+                    "board": {
+                        "number": good_item["board"]["number"]
+                    },
+                    "operator": good_item["operator"],
+                    "error": good_item.get("error", 0),
+                    "timestamps": ts,
+                    "full_log_path": "",
+                    "dm_code_time": dm_code_time,
+                    "firmware_finished_time": firmware_finished_time,
+                    "board_output_time": board_output_time
+                }
+            ],
+            "bad": []
+        }
 
     print("== JSON Request Body (SUCCESS) ==")
     print(json.dumps(payload, indent=2, ensure_ascii=False))
@@ -285,27 +295,34 @@ def send_unsuccess_log(board_dict):
     )
 
     payload = {
-        "rtk_id": id_rtk,
-        "order": board_dict["order"],
-        "version": board_dict["version"],
-        "message_type": board_dict.get("message_type"),
-        "good": [],
-        "bad": [
-            {
-                "board": {
-                    "number": bad_item["board"]["number"]
-                },
-                "operator": bad_item["operator"],
-                "error": bad_item["error"],
-                "timestamps":ts,
-                "full_log_path": network_log_path,
-                "dm_code_time": dm_code_time,
-                "firmware_finished_time": firmware_finished_time,
-                "board_output_time": board_output_time
-            }
-        ]
-    }
+            "rtk_id": id_rtk,
+            "order": board_dict["order"],
+            "version": board_dict["version"],
+            "message_type": board_dict.get("message_type"),
 
+            "product_name": board_dict.get("product_name"),
+            "product": board_dict.get("product"),
+
+            "components": board_dict["components"],
+            "marking_templates": board_dict["marking_templates"],
+
+            "good": [],
+            "bad": [
+                {
+                    "board": {
+                        "number": bad_item["board"]["number"]
+                    },
+                    "operator": bad_item["operator"],
+                    "error": bad_item["error"],
+                    "timestamps": ts,
+                    "full_log_path": network_log_path,
+                    "dm_code_time": dm_code_time,
+                    "firmware_finished_time": firmware_finished_time,
+                    "board_output_time": board_output_time
+                }
+            ]
+        }
+    
     print("== JSON Request Body (UNSUCCESS) ==")
     print(json.dumps(payload, indent=2, ensure_ascii=False))
 
@@ -362,72 +379,122 @@ def send_unsuccess_log(board_dict):
         return None
 
 
+
+now = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S.%f")
+
+components = {
+    "3.183.032": "Защелка V2 на din-рейку корпуса модуля IO R050",
+    "3.220.168": "Коробка из картона для модуля ввода/вывода R050",
+    "3.183.034": "Левая половина V2 корпуса модуля IO R050",
+    "2.180.609": "Световод V2 корпуса модуля IO R050 в сборе",
+    "2.180.608": "Правая половина V2 корпуса модуля IO R050 в сборе",
+    "2.180.548": "Клеммная колодка R050 18 контактов (Terminal block R050 18-pin)",
+    "2.143.266": "Плата PLC050_DO16_012_V1A_УЭД"
+}
+
+marking_templates = [
+    {
+        "type": "left",
+        "type_RU": "Левая боковая сторона",
+        "path": r"\\Whiskey-service\erp\20261125\R050 IO (ABA_РТК)_типовой файл маркировки_LEFT.le"
+    },
+    {
+        "type": "front",
+        "type_RU": "Передняя сторона",
+        "path": r"\\Whiskey-service\erp\20261125\R050 IO (ABA_РТК)_типовой файл маркировки_FRONT.le"
+    }
+]
+
+
+
 board_dict_success = {
-    "rtk_id": "RTK_R050_BoardsIO_1",
-    "order": "ЗНП-37025.1.1",
-    "version": "",
+    "rtk_id": "RTK_R050_BoardsIO_2",
+    "order": "ЗНП-58933.1.1",
+    "version": "1.0.15.6",
     "message_type": "firmware_log",
+
+    "product_name": "Модуль дискретного вывода 24 В DC, 0,5 А, 16 каналов, общая Г/И",
+    "product": "R050 DO 16 012-000-ABA",
+
+    "components": components,
+    "marking_templates": marking_templates,
+
     "good": [
         {
-            "board": {
-                "number": "Z01745814T",
-                "tray_number": "123455"
+            "module": {
+                "number": "V01559162",
+                "number8": "26064686",
+                "number15": "089391126064686"
             },
-            "operator": "A.Eliseeva",
+            "board": {
+                "number": "Z01795726T"
+            },
+            "operator": "i.perekalskii",
             "error": 0,
             "timestamps": {
-                "dm_code_time": "2026-04-20 10:51:35.798732",
-                "firmware_finished_time": "2026-04-20 10:52:12.725689",
-                "board_output_time": "2026-04-20 10:52:15.725689"
+                "dm_code_time": now,
+                "firmware_finished_time": now,
+                "board_output_time": now
             }
         }
     ],
+
     "bad": []
 }
-
 # Вызов
 # response = send_success_log(board_dict_success)
 # print("Ответ сервера:", response)
 
-
 board_dict_fail = {
-    "rtk_id": "RTK_R050_BoardsIO_1",
-    "order": "ЗНП-29961.1.1",
-    "version": "R050_DO_16_012_000_ABA",
+    "rtk_id": "RTK_R050_BoardsIO_2",
+    "order": "ЗНП-58933.1.1",
+    "version": "1.0.15.6",
     "message_type": "firmware_log",
+
+    "product_name": "Модуль дискретного вывода 24 В DC, 0,5 А, 16 каналов, общая Г/И",
+    "product": "R050 DO 16 012-000-ABA",
+
+    "components": components,
+    "marking_templates": marking_templates,
+
     "good": [],
+
     "bad": [
         {
             "board": {
-                "number": "U00082801B",
-                "tray_number": "123455"
+                "number": "Z01795732T"
             },
-            "operator": "rtk_server",
+            "operator": "i.perekalskii",
             "error": 2,
 
             "full_log_path": r"C:\nails_table_v4\hub\nails_table_hub\resources\outputs\reports\nt_cmpp_rtk_2\ЗНП_29961_1_1\log_R050_DO_16_012_000_ABA_U00082801B_N1_1.txt",
 
             "timestamps": {
-                "dm_code_time": "2026-09-24 05:14:25",
-                "firmware_finished_time": "2026-09-24 05:15:47",
-                "board_output_time": "2026-09-24 05:15:47"
+                "dm_code_time": now,
+                "firmware_finished_time": now,
+                "board_output_time": now
             }
         }
     ]
 }
 
-# response = send_unsuccess_log(board_dict_fail)
-# print("Ответ сервера:", response)
-
-# Вызов
-#response = send_unsuccess_log(board_dict_fail)
-#response = send_success_log(board_dict_success)
-#print("Ответ сервера:", response)
 
 
 
 
-# if __name__ == "__main__":
+if __name__ == "__main__":
+    
+    # response = send_success_log(board_dict_fail)
+    # print("Ответ сервера:", response)
+
+    # response = send_unsuccess_log(board_dict_fail)
+    # print("Ответ сервера:", response)
+
+    # Вызов
+    #response = send_unsuccess_log(board_dict_fail)
+    response = send_success_log(board_dict_success)
+    print("Ответ сервера:", response)
+
 
 #     source_path = board_dict_fail["bad"][0]["full_log_path"]
 
