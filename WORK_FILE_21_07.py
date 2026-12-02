@@ -1,4 +1,7 @@
 # python -m PyInstaller --onefile WORK_FILE_21_07.py
+
+# version 02.12.2026
+
 import logging
 import time
 from pymodbus.server.sync import StartTcpServer
