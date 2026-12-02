@@ -8,6 +8,9 @@ Cell остаётся глобальной переменной рабочего
 
 import threading
 import time
+import logging
+
+logger = logging.getLogger("LoggerMAIN")
 
 
 class TrayStateError(RuntimeError):
@@ -79,6 +82,11 @@ class ReadyTrays:
                         if value:
                             cart['count'] = 0
                             cart['phase'] = 'filling'
+
+                            logger.info(
+                                f"[KARETKA] Каретка {n} вернулась. "
+                                f"Счётчик обнулён"
+                            )
                     elif cart['phase'] == 'filling':
                         if not value and (cart['count'] or reserved):
                             self._fail(f'Каретка {n} ушла до завершения заполнения')
@@ -86,20 +94,27 @@ class ReadyTrays:
                         if not value:
                             cart['phase'] = 'away'
                     elif cart['phase'] == 'pending_send':
-                        # Эта каретка уже локально недоступна, старый True игнорируем.
                         try:
+                            logger.info(
+                                f"[KARETKA] Сбрасываем OPC_karetka{n} "
+                                f"в False"
+                            )
+
                             write_bool(f'OPC_karetka{n}', False)
+
+                            logger.info(
+                                f"[KARETKA] OPC_karetka{n}=False "
+                                f"запись выполнена"
+                            )
+
                         except Exception as exc:
-                            self._fail(f'Неизвестен результат отправки каретки {n}: {exc}')
+                            self._fail(
+                                f'Неизвестен результат отправки '
+                                f'каретки {n}: {exc}'
+                            )
+
                         cart['phase'] = 'away'
                         cart['present'] = False
-
-                self._last_sync = time.monotonic()
-            except Exception:
-                self._last_sync = None
-                raise
-            finally:
-                self._condition.notify_all()
 
     def wait_and_reserve_slot(self, stop_event, timeout=None):
         """Возвращает словарь {'cart', 'cell', 'token'} или None при останове/таймауте.
@@ -152,6 +167,11 @@ class ReadyTrays:
             self._validate_slot(slot)
             cart = self._carts[slot['cart']]
             cart['count'] += 1
+            logger.info(
+                f"[KARETKA] Каретка {slot['cart']} | "
+                f"ячейка={slot['cell']} | "
+                f"заполнено={cart['count']}/4"
+            )
             self._reservation = None
             if cart['count'] == 4:
                 cart['phase'] = 'pending_send'

@@ -1,6 +1,7 @@
 # python -m PyInstaller --onefile WORK_FILE_21_07.py
 
 # version 02.12.2026 14-56
+versionFile = "0212_15-26"
 
 import logging
 import time
@@ -3225,6 +3226,8 @@ def run_table_pipeline(table: Table, do_defence=True, do_setup=True):
 
 
 if __name__ == "__main__":
+    logger4.info(f"[MAIN]Запущена версия файла номер {versionFile}")
+
     opc_set(shared_data, 'OPC_log', "Старт рабочего режима")
     SQLite.insert_log_for1C(description="Запущен рабочий режим", user=user)
     SQLite.insert_log_for1C(description="Включение РТК", user=user)
