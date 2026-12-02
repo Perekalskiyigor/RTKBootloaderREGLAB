@@ -1330,6 +1330,7 @@ class Table:
 
     def _mark_loge_loaded(self, loge: int, dm: str):
         """Пометить, что на ложемент положили новую плату."""
+
         with self._loge_state_lock:
             self.loge_state[loge]["has_board"] = True
             self.loge_state[loge]["dm"] = dm
@@ -1338,9 +1339,9 @@ class Table:
             self.loge_state[loge]["sewed_once"] = False
 
         logger4.info(
-            f"[MAIN] СТОЛ {self.number}: ложе {loge} загружено платой DM={dm}"
+            f"[DEMO] СТОЛ {self.number}: "
+            f"ложе {loge} загружено платой DM={dm}"
         )
-
 
     def _mark_loge_sewing(self, loge: int):
         """Пометить, что на ложементе началась прошивка."""
@@ -1366,6 +1367,7 @@ class Table:
 
     def _mark_loge_empty(self, loge: int):
         """Пометить, что ложемент пустой."""
+
         with self._loge_state_lock:
             self.loge_state[loge]["has_board"] = False
             self.loge_state[loge]["dm"] = None
@@ -1374,7 +1376,8 @@ class Table:
             self.loge_state[loge]["sewed_once"] = False
 
         logger4.info(
-            f"[MAIN] СТОЛ {self.number}: ложе {loge} пустое"
+            f"[MAIN] СТОЛ {self.number}: "
+            f"ложе {loge} пустое"
         )
     
     def _was_loge_sewed_once(self, loge: int) -> bool:

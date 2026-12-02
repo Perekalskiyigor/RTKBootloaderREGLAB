@@ -62,11 +62,8 @@ class IgleTable:
                 module_type = data.get('module_type')
                 data_matrix = photodata
                 Order_number = data.get('order_name')
-                # заглушка, т.к с 1с ничего не получаем
-                #serial_number_8 = data.get('serial_number_8')
-                serial_number_8 = "1"
+                serial_number_8 = data.get('serial_number_8')
                 serial_number_9 = data.get('serial_number_9')
-                # заглушка, т.к с 1с ничего не получаем
                 #serial_number_15 = data.get('serial_number_15')
                 serial_number_15 = "1"
                 fw_type = data.get('fw_type')
@@ -130,14 +127,40 @@ class IgleTable:
         }
 
         # Отправляем POST запрос с сформированным JSON
+                # Отправляем POST запрос с сформированным JSON
         try:
-            logging.info("Отправка запроса на %s", self.urlIgleTabeControl)
-            response = requests.post(self.urlIgleTabeControl, headers=headers, data=payload)
-            logging.info("Код ответа: %d", response.status_code)
-            logging.info("Тело ответа: %s", response.text)
-            return response.text
+            logging.info(
+                "Отправка запроса на %s",
+                self.urlIgleTabeControl
+            )
+
+            response = requests.post(
+                self.urlIgleTabeControl,
+                headers=headers,
+                data=payload,
+                timeout=(10, 100)
+            )
+
+            logging.info(
+                "Код ответа: %d",
+                response.status_code
+            )
+
+            logging.info(
+                "Тело ответа: %s",
+                response.text
+            )
+
+            response.raise_for_status()
+
+            return response
+
         except requests.RequestException as e:
-            logging.error("Ошибка запроса: %s", str(e))
+            logging.error(
+                "Ошибка запроса к иглостолу: %s",
+                str(e)
+            )
+
             return None
         
 

@@ -47,33 +47,48 @@ class FirmwareLoader:
         self.photodata = photodata
         self.loge = loge
 
-    def loader(self, photodata, loge, user):
+    def loader(self, photodata, loge, user, record_id=None):
         logger4.info(f"[Botloader] Вызов функции loader Команда на прошивку праметры  photodata = {photodata}, loge={loge}")
         print(f"[Botloader] Вызов функции loader Команда на прошивку праметры  photodata = {photodata}, loge={loge}")
         print(f"[Botloader] Значение user на входе: '{user}' (тип: {type(user)})")
         
         # Блок начала работы с БД: получаем свободный id для заказа
+                # Получаем данные ранее зарезервированной платы
         try:
             self.db_connection.db_connect()
-            logger4.info("[Botloader] Подключение к БД")
-            # Берем свовобоный заказ
+
             logger4.info(
-                f"[Botloader] Поиск свободного заказа | Order={self.Order}, stand_id={self.stand_id}"
+                f"[Botloader] Проверка резервирования платы | "
+                f"Order={self.Order}, "
+                f"stand_id={self.stand_id}, "
+                f"photodata={photodata}, "
+                f"record_id={record_id}"
             )
-            
+
             record_id = self.db_connection.setTableByPhoto(
                 self.Order,
                 self.stand_id,
-                photodata
+                photodata,
+                record_id=record_id
             )
-            logger4.info(f"[Botloader] БД вернула свободный заказ record_id={record_id}")
-            print(f"[Botloader] БД вернула свободный заказ record_id={record_id}")
+
             if record_id is None:
-                logger4.warning(f"[Botloader] Свободная запись не найдена")
-                print(f"[Botloader] Свободная запись не найдена")
+                logger4.error(
+                    f"[Botloader] Зарезервированная запись "
+                    f"не найдена | DM={photodata}"
+                )
+
+                self.cleanup()
                 return 404, None
-            #  получаем для него данные из бд для прошивки
+
+            logger4.info(
+                f"[Botloader] Резервирование подтверждено "
+                f"| record_id={record_id}"
+            )
+
+            # Получаем параметры прошивки по ID
             data = self.db_connection.recievedata(record_id)
+
 
             if data is None:
                 logger4.error(
@@ -101,25 +116,69 @@ class FirmwareLoader:
         except Exception as e:
             logger4.exception(f"[Botloader] Ошибка при работе с базой данных: {e}")
             print(f"[Botloader] Ошибка при работе с базой данных: {e}")
-            return
+            return 500, False
         
         # Блок прошивки
         time.sleep(2)
+
         try:
-            logger4.info(
-                f"[Botloader] Отправляем команду на Иглостол | record_id={record_id}, photodata={photodata}, loge={loge}"
-            )
-            # print (data, photodata, loge)
-            self.igle_table.control_igle_table(data, photodata, loge)
-            logger4.info(f"[Botloader] Команда на Иглостол успешно отправлена | record_id={record_id}")
-            # После отправки команды поставить sent в бд
-            if not self.db_connection.mark_firmware_sent(record_id):
-                logger4.error(f"[Botloader] Не удалось перевести запись в sent | record_id={record_id}")
+            # Подготавливаем запись к получению
+            # результата от сервера прошивки.
+            if not self.db_connection.mark_firmware_sent(
+                record_id
+            ):
+                logger4.error(
+                    f"[Botloader] Не удалось перевести "
+                    f"запись в sent | record_id={record_id}"
+                )
+
+                self.cleanup()
                 return 404, None
+
+            logger4.info(
+                f"[Botloader] Отправляем команду на Иглостол "
+                f"| record_id={record_id}, "
+                f"photodata={photodata}, loge={loge}"
+            )
+
+            response = self.igle_table.control_igle_table(
+                data,
+                photodata,
+                loge
+            )
+
+            if response is None:
+                logger4.error(
+                    f"[Botloader] Ошибка связи с иглостолом "
+                    f"| record_id={record_id}"
+                )
+
+                self.db_connection.mark_firmware_failed(
+                    record_id,
+                    "Ошибка связи с иглостолом"
+                )
+
+            elif not 200 <= response.status_code < 300:
+                self.db_connection.mark_firmware_failed(
+                    record_id,
+                    f"HTTP error {response.status_code}"
+                )
+
+            else:
+                logger4.info(
+                    f"[Botloader] HTTP-запрос выполнен "
+                    f"| record_id={record_id}, "
+                    f"status={response.status_code}"
+                )
+
+
         except Exception as e:
-            logger4.exception(f"[Botloader] Ошибка при отправке команды на прошивку Иглостолу: {e}")
-            print(f"[Botloader] Ошибка при отправке команды на прошивку Иглостолу: {e}")
-            return
+            logger4.exception(
+                f"[Botloader] Ошибка отправки команды "
+                f"на прошивку | record_id={record_id}, "
+                f"error={e}"
+            )
+            self.db_connection.mark_firmware_failed(record_id, str(e))
 
         # Ждем результат прошивки из БД
         logger4.info(
@@ -194,10 +253,23 @@ class FirmwareLoader:
                 # print(f"[Botloader] Результаты прошивки успешно записаны в БД для заказа {record_id}")
                 
                 # Привязываем Data matrix к серийнику
-                logger4.info(f"[Botloader] Привязка DataMatrix к серийному номеру | record_id={record_id}, photodata={photodata}")
-                self.db_connection.ConnectPhotoSerial(record_id, photodata, loadresult, user)
-                print(f"------------------------------{user}")
-                print("[Botloader]Привязали Data matrix к серийному номеру")
+                                # Записываем оператора.
+                # DataMatrix уже привязан при резервировании.
+                # Результат прошивки записан сервером.
+
+                if not self.db_connection.set_user(
+                    record_id,
+                    user
+                ):
+                    logger4.error(
+                        f"[Botloader] Не удалось записать "
+                        f"оператора | record_id={record_id}"
+                    )
+                else:
+                    logger4.info(
+                        f"[Botloader] Оператор записан "
+                        f"| record_id={record_id}, user={user}"
+                    )
 
                 
                 # Очищаем переменные
@@ -269,11 +341,14 @@ class FirmwareLoader:
             test_result_raw = resultTest.get("test_result", None)
             is_success = str(test_result_raw).strip() == "1" or test_result_raw is True
 
-            serial_number = (
-                resultTest.get("data_matrix")
-                or data.get("data_matrix")
-                or ""
-            )
+            serial_number = data.get("data_matrix")
+            if not serial_number:
+                logger4.error(
+                    f"[Botloader][1С] Отсутствует DataMatrix "
+                    f"| record_id={data.get('id')}"
+                )
+                return False
+            
             log_path = resultTest.get("log_path") or ""
 
             logger4.info(

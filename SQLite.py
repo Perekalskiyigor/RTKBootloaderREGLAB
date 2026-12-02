@@ -260,80 +260,124 @@ class DatabaseConnection:
             logger4.exception(f'[SQLite] Ошибка setTable Ошибка при обновлении записи в order_details для записи ={order_number}, stand_id={stand_id} ошибка {e}')
             return None
         
-    
-    def setTableByPhoto(self, order_number, stand_id, photodata):
+    # Закрпление стола за платой
+
+
+    def setTableByPhoto(
+        self,
+        order_number,
+        stand_id,
+        photodata,
+        record_id=None
+    ):
+        """
+        Получение и проверка ранее зарезервированной записи.
+
+        Если record_id передан — проверяем конкретную запись.
+        Если record_id не передан — ищем по DataMatrix.
+
+        Новые модули здесь не резервируем.
+        """
+
+        if not isinstance(photodata, str) or not photodata.strip():
+            logger4.error(
+                "[SQLite] setTableByPhoto: пустой DataMatrix"
+            )
+            return None
+
         dm = photodata.strip()
+
         if dm.endswith("B"):
             dm = dm[:-1]
 
-        logger4.info(
-            f'[SQLite] setTableByPhoto вызван | '
-            f'order_number={order_number}, stand_id={stand_id}, '
-            f'photodata={photodata}, dm={dm}'
-        )
+        if not dm:
+            return None
 
         try:
-            self.conn.execute('BEGIN IMMEDIATE')
+            query = """
+                SELECT D.id, D.stand_id, D.status
+                FROM order_details D
+                JOIN orders O ON O.id = D.order_id
+                WHERE O.order_number = ?
+                  AND (
+                        D.data_matrix = ?
+                        OR D.data_matrix = ?
+                  )
+            """
 
-            self.cursor.execute('''
-                SELECT id
-                FROM orders
-                WHERE order_number = ?
-                ORDER BY id DESC
-                LIMIT 1
-            ''', (order_number,))
-            row = self.cursor.fetchone()
+            params = [
+                order_number,
+                dm,
+                dm + "B"
+            ]
 
-            if not row:
-                self.conn.rollback()
-                return None
+            # Если ID известен, проверяем именно его.
+            if record_id is not None:
+                query += " AND D.id = ?"
+                params.append(record_id)
 
-            order_id = row[0]
+            self.cursor.execute(query, params)
 
-            self.cursor.execute('''
-                SELECT id, stand_id, status
-                FROM order_details
-                WHERE order_id = ?
-                AND (
-                    serial_number = ?
-                    OR data_matrix = ?
-                )
-                AND (
-                    status LIKE 'reserved_%'
-                    OR status LIKE 'placed_%'
-                    OR status = 'reserved'
-                    OR status = 'sent'
-                )
-                LIMIT 1
-            ''', (order_id, dm, dm))
+            rows = self.cursor.fetchall()
 
-            row = self.cursor.fetchone()
-
-            if not row:
-                self.conn.rollback()
+            if len(rows) != 1:
                 logger4.warning(
-                    f'[SQLite] Плата {dm} не найдена среди reserved/placed/sent | order_id={order_id}'
+                    f"[SQLite] setTableByPhoto: "
+                    f"запись не найдена или обнаружен дубль "
+                    f"| order={order_number}, dm={dm}, "
+                    f"record_id={record_id}"
                 )
                 return None
 
-            serial_id, current_stand_id, current_status = row
+            serial_id, current_stand_id, current_status = rows[0]
 
-            self.conn.commit()
+            # Проверяем принадлежность записи иглостолу.
+            if str(current_stand_id) != str(stand_id):
+                logger4.warning(
+                    f"[SQLite] setTableByPhoto: "
+                    f"запись принадлежит другому столу "
+                    f"| id={serial_id}, "
+                    f"expected={stand_id}, "
+                    f"actual={current_stand_id}"
+                )
+                return None
+
+            # Плата должна быть зарезервирована
+            # или установлена в ложемент.
+            status = current_status or ""
+
+            if not (
+                status.startswith("reserved_")
+                or status.startswith("placed_")
+                or status == "reserved"
+            ):
+                logger4.warning(
+                    f"[SQLite] setTableByPhoto: "
+                    f"недопустимый статус "
+                    f"| id={serial_id}, status={status}"
+                )
+                return None
 
             logger4.info(
-                f'[SQLite] Плата найдена для прошивки | '
-                f'id={serial_id}, stand_id={current_stand_id}, status={current_status}'
+                f"[SQLite] Запись проверена для прошивки "
+                f"| id={serial_id}, "
+                f"stand_id={current_stand_id}, "
+                f"status={current_status}, dm={dm}"
             )
 
             return serial_id
 
         except Exception as e:
-            self.conn.rollback()
             logger4.exception(
-                f'[SQLite] Ошибка setTableByPhoto | '
-                f'order_number={order_number}, stand_id={stand_id}, photodata={photodata}, error={e}'
+                f"[SQLite] Ошибка setTableByPhoto "
+                f"| order={order_number}, "
+                f"stand_id={stand_id}, "
+                f"dm={dm}, error={e}"
             )
             return None
+
+    
+    
     
     def mark_firmware_sent(self, record_id):
         try:
@@ -365,7 +409,55 @@ class DatabaseConnection:
             self.conn.rollback()
             logger4.exception(f"[SQLite] mark_firmware_sent: ошибка | id={record_id}, error={e}")
             return False
-        
+
+    def mark_firmware_failed(self, record_id, error):
+            """
+            Фиксирует техническую ошибку прошивки.
+            Привязка платы к модулю сохраняется.
+            """
+
+            try:
+                self.cursor.execute("""
+                    UPDATE order_details
+                    SET status = 'failed',
+                        test_result = 404,
+                        error_description = ?,
+                        finished_at = datetime('now', '+5 hours')
+                    WHERE id = ?
+                    AND status = 'sent'
+                """, (error, record_id))
+
+                updated = self.cursor.rowcount
+
+                self.conn.commit()
+
+                if updated != 1:
+                    logger4.warning(
+                        f"[SQLite] Не удалось установить failed "
+                        f"| id={record_id}"
+                    )
+                    return False
+
+                logger4.info(
+                    f"[SQLite] Запись переведена в failed "
+                    f"| id={record_id}, error={error}"
+                )
+
+                return True
+
+            except Exception as e:
+                self.conn.rollback()
+
+                logger4.exception(
+                    f"[SQLite] Ошибка mark_firmware_failed "
+                    f"| id={record_id}, error={e}"
+                )
+
+                return False
+
+    
+    
+       
     
     def wait_firmware_result(self, record_id, timeout=300, poll_sec=2):
         """
@@ -494,42 +586,32 @@ class DatabaseConnection:
                     "finished_at": None,
                 }
     
-    def ConnectPhotoSerial(self, record_id, photodata, loadresult, user= "-"):
-        logger4.debug(
-            f'[SQLite] Вызов ConnectPhotoSerial(record_id={record_id}, '
-            f'photodata={photodata}, loadresult={loadresult}, user={user})'
+    def ConnectPhotoSerial(
+        self,
+        record_id,
+        photodata,
+        loadresult,
+        user="-"
+    ):
+        """
+        Устаревший метод.
+
+        DataMatrix привязывается при резервировании.
+        Результат прошивки записывается сервером.
+
+        Оставлен для совместимости со старым Botloader.
+        """
+
+        logger4.info(
+            f"[SQLite] ConnectPhotoSerial | "
+            f"id={record_id}, dm={photodata}, "
+            f"result={loadresult}, user={user}"
         )
 
-        try:
-            update_query = """
-            UPDATE order_details
-            SET test_result = ?,
-                data_matrix = ?,
-                user = ?
-            WHERE id = ?
-            """
-
-            self.cursor.execute(update_query, (loadresult, photodata, user, record_id))
-            self.conn.commit()
-
-            if self.cursor.rowcount == 0:
-                logger4.warning(
-                    f"[SQLite] ConnectPhotoSerial Не найдено записи id={record_id}"
-                )
-                return 404
-
-            logger4.info(
-                f"[SQLite] ConnectPhotoSerial обновлено | "
-                f"id={record_id}, data_matrix={photodata}, user={user}"
-            )
+        if self.set_user(record_id, user):
             return 200
 
-        except Exception as e:
-            logger4.error(
-                f"[SQLite] ConnectPhotoSerial ошибка обновления записи {record_id}: {e}",
-                exc_info=True
-            )
-            return 404
+        return 404
 
 
     def set_user(self, record_id, user):
@@ -1106,111 +1188,138 @@ def insert_log(description: str, user: str, status: int = 0):
 
 # Функция которая дает завершение заказа в опс
 def end_order_toOPC(order_number):
-        """
-        True  = в заказе ещё есть непрошитые платы
-        False = заказ завершён, непрошитых плат нет
-        None  = ошибка / заказ не найден
-        """
-        try:
-            conn = sqlite3.connect("orders.db")
-            cursor = conn.cursor()
-            cursor.execute('''
-                SELECT 
-                    O.ID
-                FROM orders AS O
-                WHERE O.order_number = ?
-                ORDER BY O.order_number DESC
-            ''', (order_number,))
+    """
+    True  - все модули заказа обработаны
+    False - есть необработанные модули
+    None  - ошибка или заказ не найден
 
-            row = cursor.fetchone()
-            if row:
-                order_id = row[0]
-                # logging.info(f"OPC Данные по заказу '{order_number}' получены успешно.")
-            else:
-                logger4.warning(
-                    f'[SQLite] Заказ для OPC интерфейса не найден | '
-                    f'order_number={order_number}'
-                )
-                return None
-        except Exception as e:
-            logger4.exception(
-                f'[SQLite] Ошибка поиска заказа getDatafromOOPC | '
-                f'order_number={order_number}, error={e}'
+    Наличие брака не препятствует завершению
+    текущего прогона РТК.
+    """
+
+    conn = sqlite3.connect("orders.db", timeout=10)
+    cursor = conn.cursor()
+
+    try:
+        cursor.execute("""
+            SELECT id
+            FROM orders
+            WHERE order_number = ?
+            LIMIT 1
+        """, (order_number,))
+
+        row = cursor.fetchone()
+
+        if row is None:
+            logger4.warning(
+                f"[SQLite] Заказ не найден "
+                f"| order={order_number}"
             )
             return None
 
-        try:
-            cursor.execute('''
-                SELECT id
+        order_id = row[0]
+
+        cursor.execute("""
+            SELECT COUNT(*)
             FROM order_details
-            WHERE order_id = ? 
-            AND test_result IS NULL
-            ''', (order_id,))
+            WHERE order_id = ?
+              AND test_result IS NULL
+        """, (order_id,))
 
-            row = cursor.fetchone()
+        remaining = cursor.fetchone()[0]
 
-            if row:
-                order_id = row[0]
-                # logging.info(f"OPC Данные по заказу '{order_number}' получены успешно.")
-                return False
-            else:
-                logger4.warning(
-                    f'[SQLite] Не могу получить состояние заказа для функциии окончания заказа опс '
-                    f'order_id={order_id}'
-                )
-                return True
+        return remaining == 0
 
-        except Exception as e:
-            logger4.exception(
-                f'[SQLite] Ошибка получения статистики end_order_toOPC | '
-                f'order_id={order_id}, error={e}'
-            )
-            return None
-
-def has_new_boards(order_number):
-    conn = sqlite3.connect("orders.db")
-    cur = conn.cursor()
-
-    cur.execute("""
-        SELECT O.id
-        FROM orders O
-        WHERE O.order_number = ?
-        LIMIT 1
-    """, (order_number,))
-    row = cur.fetchone()
-
-    if not row:
+    except Exception as e:
+        logger4.exception(
+            f"[SQLite] Ошибка end_order_toOPC "
+            f"| order={order_number}, error={e}"
+        )
         return None
 
-    order_id = row[0]
+    finally:
+        conn.close()
 
-    cur.execute("""
-        SELECT COUNT(*)
-        FROM order_details
-        WHERE order_id = ?
-        AND (
-            status IS NULL
-            OR status = 'new'
+def has_new_boards(order_number):
+    """
+    Проверяет наличие свободных модулей в заказе.
+
+    True  - есть свободные модули
+    False - все модули назначены платам
+    None  - ошибка или заказ не найден
+    """
+
+    conn = sqlite3.connect("orders.db", timeout=10)
+    cur = conn.cursor()
+
+    try:
+        cur.execute("""
+            SELECT id
+            FROM orders
+            WHERE order_number = ?
+            LIMIT 1
+        """, (order_number,))
+
+        row = cur.fetchone()
+
+        if row is None:
+            logger4.warning(
+                f"[SQLite] Заказ не найден "
+                f"| order={order_number}"
+            )
+            return None
+
+        order_id = row[0]
+
+        cur.execute("""
+            SELECT COUNT(*)
+            FROM order_details
+            WHERE order_id = ?
+              AND (
+                  data_matrix IS NULL
+                  OR TRIM(data_matrix) = ''
+              )
+              AND (
+                  status IS NULL
+                  OR status = 'new'
+              )
+        """, (order_id,))
+
+        count_free = cur.fetchone()[0]
+
+        return count_free > 0
+
+    except Exception as e:
+        logger4.exception(
+            f"[SQLite] Ошибка has_new_boards "
+            f"| order={order_number}, error={e}"
         )
-    """, (order_id,))
 
-    count_new = cur.fetchone()[0]
-    conn.close()
+        return None
 
-    return count_new > 0
+    finally:
+        conn.close()
 
+# Функция резервирования платы для ложа
+#
+#
+#
 
 def reserve_board_for_loge(order_number, dm, stand_id, table_no, loge):
     """
-    Найти конкретную плату по DM в заказе и подготовить её
-    к новой прошивке независимо от предыдущего результата.
-    new       → возьмёт
-    done      → возьмёт
-    failed    → возьмёт     
+    Резервирование модуля для физической платы.
+
+    1. Ищем ранее привязанную плату по DataMatrix.
+    2. Если нашли — используем существующий ID.
+    3. Если не нашли — выделяем свободный модуль.
+    4. Резервируем запись за столом и ложементом.
     """
 
-    conn = sqlite3.connect("orders.db")
-    cur = conn.cursor()
+    if not isinstance(dm, str) or not dm.strip():
+        logger4.error(
+            "[SQLite] Резервирование невозможно: пустой DataMatrix"
+        )
+        return None
 
     dm_full = dm.strip()
 
@@ -1218,43 +1327,116 @@ def reserve_board_for_loge(order_number, dm, stand_id, table_no, loge):
     if dm_norm.endswith("B"):
         dm_norm = dm_norm[:-1]
 
+    if not dm_norm:
+        return None
+
+    conn = sqlite3.connect("orders.db", timeout=10)
+    cur = conn.cursor()
+
     try:
-        # плату, которая прямо сейчас уже занята другим столом.  не разрешать reserved_*, placed_*, sent.
+        # Блокируем конкурентную запись в БД
+        # до завершения резервирования.
+        conn.execute("BEGIN IMMEDIATE")
+
+        # 1. Ищем ранее привязанную физическую плату.
+        # Поиск выполняем независимо от её статуса.
         cur.execute("""
-            SELECT D.id
-                FROM order_details D
-                JOIN orders O ON O.id = D.order_id
-                WHERE O.order_number = ?
-                AND (
-                        D.serial_number = ?
-                        OR D.serial_number_8 = ?
-                        OR D.data_matrix = ?
-                    )
-                AND (
-                        D.status IS NULL
-                        OR D.status IN ('new', 'done', 'failed')
-                    )
-                LIMIT 1
+            SELECT D.id, D.status
+            FROM order_details D
+            JOIN orders O ON O.id = D.order_id
+            WHERE O.order_number = ?
+              AND (
+                    D.data_matrix = ?
+                    OR D.data_matrix = ?
+              )
         """, (
             order_number,
             dm_norm,
-            dm_norm,
-            dm_norm
+            dm_norm + "B"
         ))
 
-        row = cur.fetchone()
+        rows = cur.fetchall()
 
-        if not row:
-            conn.close()
-            logger4.warning(
-                f"[SQLite] Плата {dm_norm} не найдена "
-                f"в заказе {order_number}"
+        # Защита от уже существующих дублей.
+        if len(rows) > 1:
+            conn.rollback()
+
+            logger4.error(
+                f"[SQLite] Обнаружен дубликат DataMatrix "
+                f"| dm={dm_full}, order={order_number}"
             )
+
             return None
 
-        record_id = row[0]
+        if rows:
+            # Плата уже известна системе.
+            record_id, current_status = rows[0]
 
-        # Начинаем НОВЫЙ цикл прошивки этой же платы.
+            # Проверяем возможность повторной прошивки.
+            if current_status not in (
+                None, "new", "done", "failed"
+            ):
+                conn.rollback()
+
+                logger4.warning(
+                    f"[SQLite] Плата уже занята "
+                    f"| dm={dm_full}, id={record_id}, "
+                    f"status={current_status}"
+                )
+
+                return None
+
+            logger4.info(
+                f"[SQLite] Найдена ранее привязанная плата "
+                f"| dm={dm_full}, id={record_id}, "
+                f"previous_status={current_status}"
+            )
+
+        else:
+            # 2. Плата новая.
+            # Ищем первый свободный модуль заказа.
+            cur.execute("""
+                SELECT D.id
+                FROM order_details D
+                JOIN orders O ON O.id = D.order_id
+                WHERE O.order_number = ?
+                  AND (
+                        D.data_matrix IS NULL
+                        OR TRIM(D.data_matrix) = ''
+                  )
+                  AND (
+                        D.status IS NULL
+                        OR D.status = 'new'
+                  )
+                ORDER BY D.id ASC
+                LIMIT 1
+            """, (order_number,))
+
+            row = cur.fetchone()
+
+            if not row:
+                conn.rollback()
+
+                logger4.warning(
+                    f"[SQLite] Нет свободных модулей "
+                    f"| order={order_number}, dm={dm_full}"
+                )
+
+                return None
+
+            record_id = row[0]
+
+            logger4.info(
+                f"[SQLite] Для новой платы выделен модуль "
+                f"| dm={dm_full}, id={record_id}"
+            )
+
+        # 3. Резервируем запись.
+        # Для новой платы создаём привязку к модулю.
+        # Для известной платы сохраняем прежний ID.
+
+        new_status = f"reserved_t{table_no}_l{loge}"
+
         cur.execute("""
             UPDATE order_details
             SET
@@ -1273,63 +1455,194 @@ def reserve_board_for_loge(order_number, dm, stand_id, table_no, loge):
 
             WHERE id = ?
         """, (
-            f"reserved_t{table_no}_l{loge}",
+            new_status,
             stand_id,
             dm_full,
             record_id
         ))
 
+        if cur.rowcount != 1:
+            conn.rollback()
+
+            logger4.error(
+                f"[SQLite] Не удалось зарезервировать запись "
+                f"| id={record_id}"
+            )
+
+            return None
+
         conn.commit()
 
         logger4.info(
-            f"[SQLite] Плата {dm_norm} подготовлена "
-            f"к повторной прошивке | "
-            f"id={record_id}, "
-            f"status=reserved_t{table_no}_l{loge}"
+            f"[SQLite] Модуль успешно зарезервирован "
+            f"| id={record_id}, dm={dm_full}, "
+            f"stand_id={stand_id}, status={new_status}"
         )
 
         return record_id
 
     except Exception as e:
         conn.rollback()
+
         logger4.exception(
-            f"[SQLite] Ошибка резервирования платы "
-            f"{dm_norm}: {e}"
+            f"[SQLite] Ошибка резервирования "
+            f"| order={order_number}, dm={dm_full}, error={e}"
         )
+
         return None
 
     finally:
         conn.close()
 
 
+
+#
+#
+#
+
+
 def mark_board_placed(record_id, table_no, loge):
-    conn = sqlite3.connect("orders.db")
+    """
+    Подтверждение физической установки платы в ложемент.
+
+    Допустимый переход:
+    reserved_tX_lY -> placed_tX_lY
+    """
+
+    conn = sqlite3.connect("orders.db", timeout=10)
     cur = conn.cursor()
 
-    cur.execute("""
-        UPDATE order_details
-        SET status = ?
-        WHERE id = ?
-    """, (f"placed_t{table_no}_l{loge}", record_id))
+    reserved_status = f"reserved_t{table_no}_l{loge}"
+    placed_status = f"placed_t{table_no}_l{loge}"
 
-    conn.commit()
-    return cur.rowcount > 0
+    try:
+        cur.execute("""
+            UPDATE order_details
+            SET status = ?
+            WHERE id = ?
+              AND status = ?
+              AND stand_id = ?
+        """, (
+            placed_status,
+            record_id,
+            reserved_status,
+            f"table_{table_no}"
+        ))
+
+        if cur.rowcount != 1:
+            conn.rollback()
+
+            logger4.error(
+                f"[SQLite] Не удалось подтвердить укладку платы "
+                f"| id={record_id}, table={table_no}, "
+                f"loge={loge}, expected_status={reserved_status}"
+            )
+
+            return False
+
+        conn.commit()
+
+        logger4.info(
+            f"[SQLite] Плата установлена в ложемент "
+            f"| id={record_id}, status={placed_status}"
+        )
+
+        return True
+
+    except Exception as e:
+        conn.rollback()
+
+        logger4.exception(
+            f"[SQLite] Ошибка mark_board_placed "
+            f"| id={record_id}, error={e}"
+        )
+
+        return False
+
+    finally:
+        conn.close()
 
 
-def release_reserved_board(record_id):
-    conn = sqlite3.connect("orders.db")
+def release_reserved_board(
+    record_id,
+    table_no=None,
+    loge=None
+):
+    """
+    Освобождение резервирования платы.
+
+    Привязка DataMatrix к модулю сохраняется.
+
+    Вызывать только если подтверждено,
+    что плата не установлена в ложемент.
+    """
+
+    conn = sqlite3.connect("orders.db", timeout=10)
     cur = conn.cursor()
 
-    cur.execute("""
-        UPDATE order_details
-        SET status = 'new',
-            stand_id = NULL
-        WHERE id = ?
-          AND status LIKE 'reserved_%'
-    """, (record_id,))
+    try:
+        if (table_no is None) != (loge is None):
+            logger4.error(
+                "[SQLite] Необходимо передать "
+                "table_no и loge вместе"
+            )
+            return False
 
-    conn.commit()
-    return cur.rowcount > 0
+        if table_no is not None:
+            cur.execute("""
+                UPDATE order_details
+                SET status = 'new',
+                    stand_id = NULL
+                WHERE id = ?
+                  AND status = ?
+                  AND stand_id = ?
+            """, (
+                record_id,
+                f"reserved_t{table_no}_l{loge}",
+                f"table_{table_no}"
+            ))
+
+        else:
+            # Совместимость со старым вызовом.
+            cur.execute("""
+                UPDATE order_details
+                SET status = 'new',
+                    stand_id = NULL
+                WHERE id = ?
+                  AND status GLOB 'reserved_t*_l*'
+            """, (record_id,))
+
+        if cur.rowcount != 1:
+            conn.rollback()
+
+            logger4.warning(
+                f"[SQLite] Резервирование не снято "
+                f"| id={record_id}"
+            )
+
+            return False
+
+        conn.commit()
+
+        logger4.info(
+            f"[SQLite] Резервирование снято "
+            f"| id={record_id}, привязка DM сохранена"
+        )
+
+        return True
+
+    except Exception as e:
+        conn.rollback()
+
+        logger4.exception(
+            f"[SQLite] Ошибка release_reserved_board "
+            f"| id={record_id}, error={e}"
+        )
+
+        return False
+
+    finally:
+        conn.close()
 
 
 # Функция отправки логов в таблицу LogRTKto1C это для 1С зпускается и отправялети логи
@@ -1367,32 +1680,28 @@ def insert_log_for1C(description: str, user: str, status: int = 0):
 
 def clear_all_except_finished():
     """
-    Сбрасывает промежуточные статусы плат после аварийного останова.
+    Сбрасывает промежуточные состояния плат.
 
-    Не трогаем:
-        done
-        failed
+    Завершенные состояния done и failed сохраняются.
 
-    Сбрасываем в NULL:
-        new
-        reserved_*
-        placed_*
-        sent
-        любые другие статусы
+    Привязка физической платы к модулю
+    не удаляется.
     """
 
-    conn = sqlite3.connect("orders.db")
+    conn = sqlite3.connect("orders.db", timeout=10)
     cur = conn.cursor()
 
     try:
         cur.execute("""
             UPDATE order_details
-            SET status = NULL
+            SET status = NULL,
+                stand_id = NULL
             WHERE status IS NOT NULL
               AND status NOT IN ('done', 'failed')
         """)
 
         updated_count = cur.rowcount
+
         conn.commit()
 
         logger4.info(
@@ -1406,14 +1715,14 @@ def clear_all_except_finished():
         conn.rollback()
 
         logger4.exception(
-            f"[SQLite] clear_all_except_finished ошибка: {e}"
+            f"[SQLite] clear_all_except_finished "
+            f"ошибка: {e}"
         )
 
         return None
 
     finally:
         conn.close()
-
 
 # res = has_new_boards('ЗНП-29961.1.1')
 # print(res)

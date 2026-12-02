@@ -1301,6 +1301,7 @@ class Table:
             1: {
                 "has_board": False,
                 "dm": None,
+                "record_id": None,
                 "sewing": False,
                 "result": None,
                 "sewed_once": False
@@ -1308,6 +1309,7 @@ class Table:
             2: {
                 "has_board": False,
                 "dm": None,
+                "record_id": None,
                 "sewing": False,
                 "result": None,
                 "sewed_once": False
@@ -1315,19 +1317,22 @@ class Table:
         }
 
 
-    def _mark_loge_loaded(self, loge: int, dm: str):
-        """Пометить, что на ложемент положили новую плату."""
-        with self._loge_state_lock:
-            self.loge_state[loge]["has_board"] = True
-            self.loge_state[loge]["dm"] = dm
-            self.loge_state[loge]["sewing"] = False
-            self.loge_state[loge]["result"] = None
-            self.loge_state[loge]["sewed_once"] = False
+        def _mark_loge_loaded(self, loge: int, dm: str, record_id: int):
+            """Пометить, что на ложемент положили новую плату."""
 
-        logger4.info(
-            f"[MAIN] СТОЛ {self.number}: ложе {loge} загружено платой DM={dm}"
-        )
+            with self._loge_state_lock:
+                self.loge_state[loge]["has_board"] = True
+                self.loge_state[loge]["dm"] = dm
+                self.loge_state[loge]["record_id"] = record_id
+                self.loge_state[loge]["sewing"] = False
+                self.loge_state[loge]["result"] = None
+                self.loge_state[loge]["sewed_once"] = False
 
+            logger4.info(
+                f"[MAIN] СТОЛ {self.number}: "
+                f"ложе {loge} загружено платой "
+                f"DM={dm}, record_id={record_id}"
+            )
 
     def _mark_loge_sewing(self, loge: int):
         """Пометить, что на ложементе началась прошивка."""
@@ -1353,16 +1358,26 @@ class Table:
 
     def _mark_loge_empty(self, loge: int):
         """Пометить, что ложемент пустой."""
+
         with self._loge_state_lock:
             self.loge_state[loge]["has_board"] = False
             self.loge_state[loge]["dm"] = None
+            self.loge_state[loge]["record_id"] = None
             self.loge_state[loge]["sewing"] = False
             self.loge_state[loge]["result"] = None
             self.loge_state[loge]["sewed_once"] = False
 
         logger4.info(
-            f"[MAIN] СТОЛ {self.number}: ложе {loge} пустое"
+            f"[MAIN] СТОЛ {self.number}: "
+            f"ложе {loge} пустое"
         )
+
+    def _get_loge_record_id(self, loge: int):
+        """Получить ID записи SQLite для платы в ложементе."""
+
+        with self._loge_state_lock:
+            return self.loge_state[loge]["record_id"]
+        
     
     def _was_loge_sewed_once(self, loge: int) -> bool:
         with self._loge_state_lock:
@@ -1829,15 +1844,42 @@ class Table:
                 continue
 
             # 6. Укладка в ложемент
-            if not self._send_robot_command(220, cell_num=target_loge):
-                SQLite.release_reserved_board(record_id)
-                raise TableOperationFailed(
-                    f"Ошибка укладки в ложемент {target_loge} (22X)"
+            if not self._send_robot_command(
+                220,
+                cell_num=target_loge
+            ):
+                SQLite.release_reserved_board(
+                    record_id,
+                    self.number,
+                    target_loge
                 )
 
-            SQLite.mark_board_placed(record_id, self.number, target_loge)
+                raise TableOperationFailed(
+                    f"Ошибка укладки в ложемент "
+                    f"{target_loge} (22X)"
+                )
 
-            self._mark_loge_loaded(target_loge, dm)
+            # Сохраняем фактическое состояние ложемента
+            self._mark_loge_loaded(
+                target_loge,
+                dm,
+                record_id
+            )
+
+            # Подтверждаем укладку в SQLite
+            if not SQLite.mark_board_placed(
+                record_id,
+                self.number,
+                target_loge
+            ):
+                raise TableOperationFailed(
+                    f"Не удалось подтвердить укладку в БД "
+                    f"| record_id={record_id}, "
+                    f"стол={self.number}, "
+                    f"ложе={target_loge}"
+                )
+
+
 
             logger4.info(
                 f"Стол {self.number}: плата DM={dm} уложена на ложе {target_loge}, record_id={record_id}"
@@ -1923,6 +1965,35 @@ class Table:
         Raises:
             TableOperationFailed: Если прошивка не удалась после всех попыток
         """
+                # Получаем ID ранее зарезервированной платы
+        with self._loge_state_lock:
+            state = self.loge_state[loge]
+
+            record_id = state["record_id"]
+            stored_dm = state["dm"]
+            has_board = state["has_board"]
+
+        if (
+            not has_board
+            or record_id is None
+            or stored_dm != photodata
+        ):
+            raise TableOperationFailed(
+                f"Некорректное состояние ложемента "
+                f"| стол={self.number}, "
+                f"ложе={loge}, "
+                f"record_id={record_id}, "
+                f"DM={photodata}, "
+                f"stored_dm={stored_dm}"
+            )
+
+        logger4.info(
+            f"[SEWING] Подготовка прошивки "
+            f"| стол={self.number}, "
+            f"ложе={loge}, "
+            f"DM={photodata}, "
+            f"record_id={record_id}"
+        )
         #######OPC#######
         self.opc_set(shared_data, f'OPC_load_t{self.number}', 1) # 1-старт прошивки 0-конец прошивки
         self.opc_set(shared_data, f'OPC_res_load_t{self.number}', 0) # сброс состояния прошивки
@@ -1971,8 +2042,16 @@ class Table:
         while attempt < max_attempts:
             attempt += 1
             try:
-                result, error_description = firmware_loader.loader(photodata, api_loge, user)
-                is_ok = error_description in (1, True, "1")
+                result, error_description = firmware_loader.loader(
+                    photodata,
+                    api_loge,
+                    user,
+                    record_id=record_id
+                )
+                is_ok = (
+                    result == 200
+                    and error_description in (1, True, "1")
+                )
                 SQLite.insert_log(
                     f"Завершена прошивка платы {photodata} на {loge} "
                     f"с результатом {error_description}, is_ok={is_ok}",
