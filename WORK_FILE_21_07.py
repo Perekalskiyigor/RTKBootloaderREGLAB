@@ -1,6 +1,6 @@
 # python -m PyInstaller --onefile WORK_FILE_21_07.py
 
-# version 02.12.2026
+# version 02.12.2026 14-56
 
 import logging
 import time
@@ -1320,7 +1320,7 @@ class Table:
         }
 
 
-        def _mark_loge_loaded(self, loge: int, dm: str, record_id: int):
+    def _mark_loge_loaded(self, loge: int, dm: str, record_id: int):
             """Пометить, что на ложемент положили новую плату."""
 
             with self._loge_state_lock:
