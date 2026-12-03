@@ -265,7 +265,7 @@ shared_data = {
         'OPC_name': "",  # имя пользователя, заносимое в 1с
         'OPC_do_next_tara': False,  # Установлена новая тара с платами
 
-        'VISION__status': 'idle',   # машинное зрение тары
+        'VISION_status': 0,   # машинное зрение тары
         'VISION_ERROR': '',
         'VISION_count_new_board': 0, # новых плат в таре
         'VISION_occupied_positions': [],# занятые ячейки
@@ -284,46 +284,20 @@ ready_trays = ReadyTrays(max_state_age=3.0)
 
 
 
-##################################Логеры##########################################################################
-# Set up basic logging configuration
+################################## Логеры ##################################
+
 logging.basicConfig(
     filename='Work_DEMO_Log.log',
-    level=logging.INFO,
-    format=' %(asctime)s - MAIN - %(levelname)s - %(message)s',
-    encoding='utf-8'
+    level=logging.DEBUG,
+    format='%(asctime)s - %(name)s - %(levelname)s - %(message)s',
+    encoding='utf-8',
+    force=True
 )
 
-# Логгер 1
-logger1 = logging.getLogger('Work_DEMO_LoggerTable1')
-fh1 = logging.FileHandler('Work_DEMO_LoggerTable1.txt', encoding='utf-8')
-formatter1 = logging.Formatter('%(asctime)s - %(levelname)s - %(message)s')
-fh1.setFormatter(formatter1)
-logger1.addHandler(fh1)
-logger1.setLevel(logging.INFO)
-
-# Логгер 2
-logger2 = logging.getLogger('Work_DEMO_LoggerTable2')
-fh2 = logging.FileHandler('Work_DEMO_LoggerTable2.txt', encoding='utf-8')
-formatter2 = logging.Formatter('%(asctime)s - %(levelname)s - %(message)s')
-fh2.setFormatter(formatter2)
-logger2.addHandler(fh2)
-logger2.setLevel(logging.DEBUG)
-
-# Логгер 3
-logger3 = logging.getLogger('Work_DEMO_LoggerTable3')
-fh3 = logging.FileHandler('Work_DEMO_LoggerTable3.txt', encoding='utf-8')
-formatter3 = logging.Formatter('%(asctime)s - %(levelname)s - %(message)s')
-fh3.setFormatter(formatter3)
-logger3.addHandler(fh3)
-logger3.setLevel(logging.DEBUG)
-
-# Логгер 4
-logger4 = logging.getLogger('Work_DEMO_LoggerMAIN')
-fh4 = logging.FileHandler('LoggerMAIN.txt', encoding='utf-8')
-formatter4 = logging.Formatter('%(asctime)s - %(levelname)s - %(message)s')
-fh4.setFormatter(formatter4)
-logger4.addHandler(fh4)
-logger4.setLevel(logging.DEBUG)
+logger1 = logging.getLogger('DEMO.Table1')
+logger2 = logging.getLogger('DEMO.Table2')
+logger3 = logging.getLogger('DEMO.Table3')
+logger4 = logging.getLogger('DEMO.MAIN')
 
 # функция разброски логов
 loggers = {
@@ -334,16 +308,19 @@ loggers = {
 }
 
 def log_message(logger_num, log_type, message):
-    """Логирует сообщение в выбранный логгер по номеру и типу"""
     logger = loggers.get(logger_num)
+
     if not logger:
-        raise ValueError('Неверный номер логгера (доступны 1..4)')
+        raise ValueError('Неверный номер логгера')
+
     if log_type == 'info':
         logger.info(message)
     elif log_type == 'warning':
         logger.warning(message)
+    elif log_type == 'critical':
+        logger.critical(message)
     else:
-        raise ValueError('Неверный тип сообщения (используй "info" или "warning")')
+        raise ValueError('Неверный тип сообщения')
 
 ################################################# IgleTable Communication Class ###################################
 s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
@@ -2951,10 +2928,6 @@ if __name__ == "__main__":
     logger4.info("[MAIN]старт  скрипта ДЕМО")
     SQLite.insert_log_for1C(description="Включение РТК", user=user)
     SQLite.insert_log_for1C(description="Авторизация оператора", user=user)
-
-    #Читсим базу плат от статусов которые не закончены, нужно чтобы робот платы в брак не уводил
-    res_status = SQLite.clear_all_except_finished()
-    logger4.info(f"[MAIN]Выполнен запрос очистки всех статусов кроме дан и фаилд. Очищено {res_status} строк")
 
     logger4.info("[MAIN]старт основного скрипта")
 
