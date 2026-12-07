@@ -116,6 +116,15 @@ class ReadyTrays:
                         cart['phase'] = 'away'
                         cart['present'] = False
 
+                self._last_sync = time.monotonic()
+
+            except Exception:
+                self._last_sync = None
+                raise
+
+            finally:
+                self._condition.notify_all()
+
     def wait_and_reserve_slot(self, stop_event, timeout=None):
         """Возвращает словарь {'cart', 'cell', 'token'} или None при останове/таймауте.
 
